@@ -474,7 +474,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	UnitL1Cache::PowerConfig l1d_power_config;
 #endif
 
-	ELF elf(project_folder_path + "src/trax-kernel/riscv/kernel");
+	std::string kernel_path = sim_config.get_string("kernel-path");
+	if(kernel_path.empty()) kernel_path = project_folder_path + "src/trax-kernel/riscv/kernel";
+	ELF elf(kernel_path);
 
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM0] = "FCHTHRD";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM1] = "BOXISECT";

@@ -222,6 +222,7 @@ public:
 		set_param("max-rays", 128);
 
 		//Workload
+		set_param("kernel-path", ""); //empty: src/trax-kernel/riscv/kernel under the project folder
 		set_param("dataset-dir", "./datasets");
 		set_param("scene-name", "sponza");
 		set_param("framebuffer-width", 1024);

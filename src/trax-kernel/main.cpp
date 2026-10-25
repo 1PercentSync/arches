@@ -199,6 +199,8 @@ int main(int argc, char* argv[])
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
+	if(scene_name.compare("cornell-box") == 0)
+		args.camera = rtm::Camera(args.framebuffer_width, args.framebuffer_height, 12.0f, rtm::vec3(0, 0.8, 1.8), rtm::vec3(0, 0.8, 0));
 	if(scene_name.compare("sibenik") == 0)
 		args.camera = rtm::Camera(args.framebuffer_width, args.framebuffer_height, 12.0f, rtm::vec3(3.0, -13.0, 0.0), rtm::vec3(0, -12.0, 0));
 	if(scene_name.compare("crytek-sponza") == 0)

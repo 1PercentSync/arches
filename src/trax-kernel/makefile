@@ -1,11 +1,31 @@
-make: riscv riscv-dissasm
+RISCV_CXX ?= riscv64-unknown-elf-g++
+RISCV_OBJDUMP ?= riscv64-unknown-elf-objdump
 
-#-mno-relax 
-riscv: main.cpp
-	riscv64-unknown-elf-g++ -mno-relax -nostartfiles -emain -Wstack-usage=512 -mabi=lp64f -Ofast -I ../../include ./main.cpp -o ./riscv/kernel
+# The simulator decodes rv64imaf only (no compressed instructions), and the kernel links no library.
+RISCV_FLAGS ?= -march=rv64imaf_zicsr -mabi=lp64f -mno-relax -nostdlib -emain -Wstack-usage=512 -Ofast
 
-riscv-dissasm: riscv
-	riscv64-unknown-elf-objdump -d -x ./riscv/kernel > ./riscv/kernel.dump
+# Debian's gcc-riscv64-unknown-elf keeps the C headers in picolibc's directory.
+PICOLIBC_INCLUDE := $(wildcard /usr/lib/picolibc/riscv64-unknown-elf/include)
+ifneq ($(PICOLIBC_INCLUDE),)
+RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
+endif
+
+HEADERS := $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp)
+
+.PHONY: all riscv riscv-dissasm clean
+
+all: riscv riscv-dissasm
+
+# "riscv" is also the output directory, so the real targets are the files inside it.
+riscv: riscv/kernel
+
+riscv-dissasm: riscv/kernel.dump
+
+riscv/kernel: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@
+
+riscv/kernel.dump: riscv/kernel
+	$(RISCV_OBJDUMP) -d -x $< > $@
 
 clean:
 	rm -f riscv/*
