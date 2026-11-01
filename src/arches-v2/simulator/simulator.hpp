@@ -25,6 +25,9 @@ private:
 
 public:
 	std::atomic_uint units_executing{0};
+	//Stores are fire-and-forget: the issuing TP may halt while the store is still queued in a cache or the crossbar,
+	//none of which count as executing. Track them separately so the simulation does not end before they reach DRAM.
+	std::atomic_uint stores_in_flight{0};
 	cycles_t current_cycle{0};
 
 	Simulator() { _unit_groups.emplace_back(0u, 0u); }

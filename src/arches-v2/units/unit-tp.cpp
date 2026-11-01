@@ -47,6 +47,7 @@ void UnitTP::reset()
 		thread.int_regs.sp.u64 = 0ull;
 		thread.instr.data = 0;
 		thread.i_buffer.paddr = 0;
+		thread.halted = false;
 
 		for(uint i = 0; i < 32; ++i)
 		{
@@ -259,7 +260,20 @@ void UnitTP::clock_rise()
 void UnitTP::clock_fall()
 {
 	uint thread_id = _thread_exec_arbiter.get_index();
-	if(thread_id == ~0u) thread_id = _last_thread_id;
+	if(thread_id == ~0u)
+	{
+		//No thread can issue this cycle. Charge the stall to the thread that ran last, unless it has halted:
+		//re-running a halted thread would count it as halted again every cycle and release the TP while other
+		//threads are still waiting on memory. Fall back to any live thread instead, or do nothing if none remain.
+		thread_id = _last_thread_id;
+		if(_thread_data[thread_id].halted)
+		{
+			thread_id = ~0u;
+			for(uint i = 0; i < _thread_data.size(); ++i)
+				if(!_thread_data[i].halted) { thread_id = i; break; }
+			if(thread_id == ~0u) return;
+		}
+	}
 	ThreadData& thread = _thread_data[thread_id];
 
 	DecodePhase stall_phase;
@@ -335,7 +349,10 @@ void UnitTP::clock_fall()
 			req.dst.push(thread_id, 4);
 			req.port = _tp_index;
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
+			{
 				req.flags.omit_cache = 0b1111;
+				simulator->stores_in_flight++;
+			}
 			_set_dependancies(thread_id);
 
 			UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
@@ -367,8 +384,12 @@ void UnitTP::clock_fall()
 	{
 		thread.instr.data = 0;
 		_thread_exec_arbiter.remove(thread_id);
-		if(++_num_halted_threads == _num_threads)
-			--simulator->units_executing;
+		if(!thread.halted)
+		{
+			thread.halted = true;
+			if(++_num_halted_threads == _num_threads)
+				--simulator->units_executing;
+		}
 	}
 	else
 	{

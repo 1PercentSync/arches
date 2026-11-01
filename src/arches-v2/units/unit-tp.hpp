@@ -49,6 +49,8 @@ protected:
 		ISA::RISCV::Instruction instr;
 		ISA::RISCV::InstructionInfo instr_info;
 
+		bool halted{false};
+
 		struct IBuffer
 		{
 			uint8_t data[CACHE_BLOCK_SIZE];
