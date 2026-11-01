@@ -183,15 +183,20 @@ public:
 		cwnode.i_mask = 0;
 		cwnode.o_mask = 0;
 
+		//A slot starts a new child unless it repeats the previous slot's BVH pointer (the builder assigns
+		//repeated children the same compressed index). Compare the full pointer, not just the index:
+		//internal nodes and leaves are numbered independently, so an internal child and the leaf that
+		//follows it can share an index, and comparing indices alone would drop the leaf's o_mask bit
+		//and shift every later leaf in the node by one.
 		uint i = 0, last_ptr = ~0u;
 		const vec3 one_over_e(1.0f / bfe0.f32, 1.0f / bfe1.f32, 1.0f / bfe2.f32);
 		for(i = 0; i < node_cnt; i++)
 		{
 			cwnode.i_mask |= nodes[i].ptr.is_int << i;
-			if(indices[i] != last_ptr)
+			if(nodes[i].ptr.raw != last_ptr)
 			{
 				cwnode.o_mask |= 1 << i;
-				last_ptr = indices[i];
+				last_ptr = nodes[i].ptr.raw;
 			}
 
 			cwnode.qaabb[i].min[0] = floorf((nodes[i].aabb.min.x - p.x) * one_over_e.x);
