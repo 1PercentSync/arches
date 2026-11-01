@@ -1,6 +1,6 @@
 # arches 已知问题
 
-以下问题基于 `1PercentSync/arches` 的 `1466426` 提交。
+以下问题最初基于 `1PercentSync/arches` 的 `1466426` 提交记录，在合并上游 `Utah-Graphics-Lab/arches` 的 `a8d6820`（本地合并提交 `94295d2`）后逐条复核过。上游这次合并重做了 CMake（改用系统包的 TBB、yaml-cpp、spdlog，Linux 下用根目录 `make release` 构建，产物在 `build/release/`），并把 `SimulationConfig` 移到了 `include/sim-config.hpp`，原生程序 `trax` 也改用和模拟器相同的 `--key=value` 参数。
 
 ## 断言失败时看起来像被 Ctrl-C 中断
 
@@ -22,17 +22,29 @@
 
 把分辨率设为 64×64 时，模拟只跑了几百个周期，输出图的所有像素都没有被写入。默认的 1024×1024 没有这个问题。原因还没查。
 
-## 构建目录必须放在 `~/arches/build` 下
+合并上游后复测仍然存在：64×64 和 16×16 都只跑 830 个周期、RT core 100% 停在 RAY_FETCH、输出全黑；256×256 正常。
 
-程序会从可执行文件路径中找到 `build` 这一段，以它前面的部分作为项目根目录，再去拼接 kernel 和 DRAM 配置文件的路径（`src/arches-v2/shared-utils.hpp:34`）。如果构建目录放在仓库外面，就会找不到这些文件。
+## 构建目录必须放在 `~/arches/build` 下（上游已解决）
+
+旧版程序会从可执行文件路径中找到 `build` 这一段，以它前面的部分作为项目根目录，再去拼接 kernel 和 DRAM 配置文件的路径。如果构建目录放在仓库外面，就会找不到这些文件。
+
+合并上游后不再有这个限制：CMake 在构建时把 `config-files/` 和 `kernels/trax/kernel` 拷到可执行文件旁边，程序优先用这些副本，找不到时回退到配置时写死的源码树路径（`src/arches-v2/shared-utils.hpp:83` 和 `:92`）。
+
+## 模拟器用的是 kernel 的构建时副本
+
+上游的 CMake 在 `arches` 目标的 POST_BUILD 里把 `src/trax-kernel/riscv/kernel` 拷到 `build/release/kernels/trax/kernel`，模拟器默认加载的是这个副本。POST_BUILD 只在 `arches` 本身重新链接时才跑，所以在 `src/trax-kernel/` 下用 makefile 重编了 kernel 之后，如果 `arches` 的源码没变，`make release` 不会更新副本，模拟器跑的还是旧 kernel。已验证：把副本改坏后 `make release` 不会恢复它，删掉副本后 `make release` 也不会重新生成。
+
+改完 kernel 后可以用 `--kernel-path=src/trax-kernel/riscv/kernel` 显式指定；或者直接删掉 `build/release/kernels/trax/kernel`，副本不存在时程序会回退到源码树里的 kernel（已验证）。启动时打印的 `kernel-path` 一行可以确认实际加载的是哪个。
 
 ## 仓库里没有场景数据
 
-`datasets/` 目录被 `.gitignore` 忽略了，仓库里没有任何 `.obj` 文件。运行模拟前需要自己准备场景，并用 `--dataset-dir` 指定所在目录。
+`datasets/` 目录被 `.gitignore` 忽略了，仓库里没有任何 `.obj` 文件。运行前需要自己准备场景，并用 `--dataset-dir` 指定所在目录；默认值是配置 CMake 时的 `ARCHES_DATASET_DIR`，即 `~/arches/datasets`。目录不存在时模拟器不会报"找不到文件"，而是在加载网格时抛 `std::length_error`（`vector::reserve`）直接崩溃。
+
+本机的场景放在 `/root/datasets`，模拟器和原生程序都要加 `--dataset-dir=/root/datasets`。
 
 ## RT core 在 cornell-box 里漏掉整面墙
 
-cornell-box 1920×1080：原生运行（`build/src/trax-kernel/trax-kernel`，`intersect.hpp` 的软件遍历）能命中地板、右墙、后墙；模拟（kernel 走 `traceray`，`units/trax/unit-rt-core.cpp` 的硬件遍历模型）在这三个面上全部未命中，占 34% 的像素，反向（模拟命中、原生未命中）为零。两条路径读的是同一份 BVH 和 FTB 数据，`decompress` 和 `intersect` 也是同一组 `rtm` 函数，差别只在遍历逻辑：RT core 是 32 项有限栈加 restart trail，软件路径是无限栈。这次运行 restart 计数为 0，所以不是栈溢出。具体错在哪还没定位。
+cornell-box 1920×1080：原生运行（合并上游后是 `build/release/trax`，旧版是 `build/src/trax-kernel/trax-kernel`；走 `intersect.hpp` 的软件遍历）能命中地板、右墙、后墙；模拟（kernel 走 `traceray`，`units/trax/unit-rt-core.cpp` 的硬件遍历模型）在这三个面上全部未命中，占 34% 的像素，反向（模拟命中、原生未命中）为零。两条路径读的是同一份 BVH 和 FTB 数据，`decompress` 和 `intersect` 也是同一组 `rtm` 函数，差别只在遍历逻辑：RT core 是 32 项有限栈加 restart trail，软件路径是无限栈。这次运行 restart 计数为 0，所以不是栈溢出。具体错在哪还没定位。
 
 sponza 1920×1080 没有这个问题：命中/未命中只有 161 个像素不一致，都在边缘。所以它只影响三角形很大、树很浅的场景，和"只有一个三角形时全打不中"可能是同一类问题。
 
@@ -44,9 +56,13 @@ sponza 1920×1080 没有这个问题：命中/未命中只有 161 个像素不�
 
 sponza 1920×1080 下 97% 的像素颜色和原生不同，但命中/未命中一致。模拟走 `sample2d` 到纹理单元（`units/unit-texture.cpp`），原生走 `Texture2D::sample`，滤波方式不同。不是错误，但不能拿原生图做逐像素的正确性对照。
 
+合并上游后原生程序的输出文件名从 `out.png` 改成了 `trax_out.png`，模拟器输出是 `arches-out.png`，两者都写在当前目录。原生程序的分辨率不再写死为 1920×1080，改为和模拟器一样由 `--framebuffer-width/height` 决定。
+
 ## kernel 的 makefile 从不重编（已修）
 
 原 makefile 的目标名 `riscv` 和输出目录 `riscv/` 同名，目录比 `main.cpp` 新时 make 认为目标是最新的，不会编译。仓库里的 `kernel.dump` 就是这样和 `kernel` 脱节的。已改成以 `riscv/kernel` 为真实目标。
+
+这个修复只在本地分支里，上游 `a8d6820` 的 `src/trax-kernel/makefile` 仍是旧版，以后合并上游时注意保留。合并后用修好的 makefile 强制重编，产物和仓库里的 kernel 字节相同。
 
 ## TP 几乎全在等访存
 
