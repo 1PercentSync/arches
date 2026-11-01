@@ -78,6 +78,7 @@ public:
 		set_param("framebuffer-height", 1024);
 		set_param("pregen-rays", 0);
 		set_param("pregen-bounce", 1);
+		set_param("bounces", 0);
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
 	}

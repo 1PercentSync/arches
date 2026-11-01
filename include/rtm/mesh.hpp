@@ -85,17 +85,19 @@ public:
 
 	static inline rtm::vec2 read_vec2(char* line)
 	{
-		rtm::vec2 v;
+		//Same rules as read_vec3: stop at end of line, restore the terminator.
+		rtm::vec2 v(0.0f);
 		uint index = 0;
 		for(uint i = 0; i < 2; ++i)
 		{
 			uint start = index;
-			while(line[index] != ' ' && line[index] != '\0') index++;
+			while(line[index] != ' ' && line[index] != '\n' && line[index] != '\r' && line[index] != '\0') index++;
 			char c = line[index];
 			line[index] = '\0';
 			v[i] = std::atof(&line[start]);
+			line[index] = c;
 
-			if(c == '\0') break; //can't consume endline outside of consume line by convetion
+			if(c != ' ') break;
 			index++;
 		}
 
@@ -104,17 +106,21 @@ public:
 
 	static inline rtm::vec3 read_vec3(char* line)
 	{
-		rtm::vec3 v;
+		//Tokens end at a space, the end of the line or the end of the buffer. The terminator is
+		//restored after parsing: this buffer is scanned again later, and leaving a '\0' in place of
+		//a space makes the next line's keyword run into the following line.
+		rtm::vec3 v(0.0f);
 		uint index = 0;
 		for(uint i = 0; i < 3; ++i)
 		{
 			uint start = index;
-			while(line[index] != ' ' && line[index] != '\0') index++;
+			while(line[index] != ' ' && line[index] != '\n' && line[index] != '\r' && line[index] != '\0') index++;
 			char c = line[index];
 			line[index] = '\0';
 			v[i] = std::atof(&line[start]);
+			line[index] = c;
 
-			if(c == '\0') break;
+			if(c != ' ') break;
 			index++;
 		}
 
@@ -456,7 +462,7 @@ public:
 
 			case Ns:
 			{
-				float ns = read_vec3(data)[0];
+				float ns = read_vec3(data + index)[0];
 				float roughness = 1.0f - sqrtf(ns / 1000.0f);
 				if(!materials.back().use_rm)
 					materials.back().roughness = roughness;
@@ -465,7 +471,7 @@ public:
 
 			case Kd:
 			{
-				rtm::vec3 kd = read_vec3(data);
+				rtm::vec3 kd = read_vec3(data + index);
 				if(!materials.back().use_am)
 					materials.back().albedo = kd;
 				break;
@@ -473,7 +479,7 @@ public:
 
 			case Ke:
 			{
-				rtm::vec3 ke = read_vec3(data);
+				rtm::vec3 ke = read_vec3(data + index);
 				if(rtm::length2(ke) > 0.0f)
 				{
 					materials.back().model = Material::EMISSIVE;

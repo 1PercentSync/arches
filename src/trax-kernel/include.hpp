@@ -41,4 +41,7 @@ struct TRaXKernelArgs
 
 	uint* material_indices;
 	rtm::Material* materials;
+
+	//Path tracing: 0 traces only the camera ray, N continues each path for up to N more segments.
+	uint32_t max_bounces;
 };

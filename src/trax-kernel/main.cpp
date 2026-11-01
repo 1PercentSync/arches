@@ -50,11 +50,10 @@ static std::atomic_uint prim_steps = 0;
 
 inline static void kernel(const TRaXKernelArgs& args)
 {
-	constexpr uint32_t SPP = 1;
 	constexpr uint TILE_X = 4;
 	constexpr uint TILE_Y = 8;
 	constexpr uint TILE_SIZE = TILE_X * TILE_Y;
-	
+
 	for (uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
 	{
 		uint tile_id = index / TILE_SIZE;
@@ -65,77 +64,66 @@ inline static void kernel(const TRaXKernelArgs& args)
 		uint32_t x = tile_x * TILE_X + thread_id % TILE_X;
 		uint32_t y = tile_y * TILE_Y + thread_id / TILE_X;
 		uint fb_index = y * args.framebuffer_width + x;
-		
+
 		rtm::RNG rng(fb_index);
 		IntersectStats stats;
 
-	#if 0
-		float radiance = 0.0f;
-		for(uint32_t i = 0; i < SPP; ++i)
-		{
-			float throughput = 1.0f;
-			rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.camera.generate_ray_through_pixel(x, y);
-			for(uint32_t j = 0; j < 3; ++j)
-			{
-				rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
-			#if defined(__riscv) && (TRAX_USE_RT_CORE)
-				_traceray<0x0u>(index, ray, hit);
-			#else
-				intersect(args.nodes, args.ftbs, ray, hit, stats);
-			#endif
-
-				if(hit.t >= ray.t_max)
-				{
-					radiance += throughput * 2.0f;
-					break;
-				}
-
-				rtm::vec3 n = args.tris[hit.id].normal();
-				uint hash = rtm::RNG::hash(hit.id) | 0xff'00'00'00;
-
-				ray.o += ray.d * hit.t;
-				ray.d = cosine_sample_hemisphere(n, rng); // generate secondray rays
-				throughput *= 0.8f;
-			}
-		}
-
-		args.framebuffer[fb_index] = (stats.node_steps * sizeof(rtm::CWBVH::Node) + stats.prim_steps * sizeof(rtm::FTB)) / SPP;
-		//args.framebuffer[fb_index] = encode_pixel(radiance / SPP);
-	#else 
+		//Path loop. Segment 0 is the camera ray; every later segment leaves the previous hit in a
+		//cosine-weighted direction around the geometric normal. The sky is black and a path that is
+		//still alive after its last segment contributes its accumulated throughput, so --bounces=0
+		//reproduces the original "albedo of the first hit" image and larger counts add the
+		//incoherent secondary rays that make path tracing hard on the caches.
 		rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.camera.generate_ray_through_pixel(x, y);
-		rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
-			
-	#if defined(__riscv) && (TRAX_USE_RT_CORE)
-		_traceray<0x0u>(index, ray, hit);
-	#else
-		intersect(args.nodes, args.ft_blocks, ray, hit, stats);
-	#endif
-
-		if(hit.t < ray.t_max)
+		rtm::vec3 throughput(1.0f);
+		rtm::vec3 color(0.0f);
+		for(uint bounce = 0; bounce <= args.max_bounces; ++bounce)
 		{
+			rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
+		#if defined(__riscv) && (TRAX_USE_RT_CORE)
+			_traceray<0x0u>(index, ray, hit);
+		#else
+			intersect(args.nodes, args.ft_blocks, ray, hit, stats);
+		#endif
+			if(hit.t >= ray.t_max) break; //escaped into the black sky
+
 			uint32_t mat_id = args.material_indices[hit.id];
 			rtm::Material& mat = args.materials[mat_id];
-			rtm::uvec3 tci = args.tex_coord_indices[hit.id];
-			rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
-
-			rtm::vec4 albedo;
+			rtm::vec3 albedo;
 			if(mat.use_am)
 			{
-				albedo = sample2d(&mat.albedo_texture, tc);
+				rtm::uvec3 tci = args.tex_coord_indices[hit.id];
+				rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
+				rtm::vec4 a = sample2d(&mat.albedo_texture, tc);
+				albedo = rtm::vec3(a.x, a.y, a.z);
 			}
 			else
 			{
-				albedo = rtm::vec4(1.0f, 0.0f, 1.0f, 1.0f);
+				albedo = mat.albedo;
+			}
+			throughput *= albedo;
+
+			if(bounce == args.max_bounces)
+			{
+				color = throughput;
+				break;
 			}
 
-			//args.framebuffer[fb_index] = rtm::RNG::hash(mat.use_am) | 0xff000000;
-			args.framebuffer[fb_index] = encode_pixel(rtm::vec3(albedo.x, albedo.y, albedo.z));
+			//Geometric normal of the hit triangle, flipped to face the incoming ray
+			rtm::uvec3 vi = args.vertex_indices[hit.id];
+			rtm::vec3 v0 = args.vertices[vi[0]];
+			rtm::vec3 v1 = args.vertices[vi[1]];
+			rtm::vec3 v2 = args.vertices[vi[2]];
+			rtm::vec3 n = rtm::normalize(rtm::cross(v1 - v0, v2 - v0));
+			if(rtm::dot(n, ray.d) > 0.0f) n = -n;
+
+			rtm::vec3 p = ray.o + ray.d * hit.t;
+			ray.o = p + n * 0.001f;
+			ray.d = cosine_sample_hemisphere(n, rng);
+			ray.t_min = 0.0f;
+			ray.t_max = T_MAX;
 		}
-		else
-		{
-			args.framebuffer[fb_index] = 0xff000000;
-		}
-	#endif
+
+		args.framebuffer[fb_index] = encode_pixel(color);
 	#ifndef __riscv
 		node_steps += stats.node_steps;
 		prim_steps += stats.prim_steps;
@@ -205,6 +193,7 @@ int main(int argc, char* argv[])
 	args.framebuffer = fb_vec.data();
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
+	args.max_bounces = sim_config.get_int("bounces");
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));

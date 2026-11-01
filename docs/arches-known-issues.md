@@ -67,6 +67,12 @@
 
 "只有一个三角形时全打不中"不是这个问题，修后仍然复现，两个三角形也一样。看构建代码，三角形少到整个 BVH 折叠成一个叶子时（preset 0 的 `max_prims_collapse` 是 3，preset 1/2 是 8），根节点本身就是叶子，而压缩构建假定根是内部节点：`nodes[0]` 留空、叶子写进了不存在的 `ftbs[0]`，`Node Fullness: -nan` 就是这么来的。没有修，正常场景不会遇到；做极小的测试场景时三角形数要超过这个阈值。
 
+## mtl 里的 Kd 从来没被读进 `Material::albedo`（已修）
+
+`include/rtm/mesh.hpp` 的 mtl 解析有两处问题叠加。一是 `Ns`、`Kd`、`Ke` 分支调用 `read_vec3(data)` 传的是整个文件缓冲区的起点而不是当前行，数值全是从文件第一行解析出来的。二是 `read_vec3`/`read_vec2` 找 token 只认空格和 `\0`，不认换行，会跨行扫描，并且把分隔符原地改写成 `\0` 后不恢复；对 cornell-box.mtl 来说，解析 `Ns` 行时把下一行 `Ka` 后面的空格改掉了，于是处理 `Ka` 时找空格直接跳过了整个 `Kd` 行。结果所有材质的 `albedo` 都是零初始化后残留的值，原作者 kernel 里无纹理材质固定输出洋红色就是因为 `albedo` 不可用。
+
+修法：三处改为 `read_vec3(data + index)`；`read_vec3`/`read_vec2` 的 token 在换行处也停止，解析完恢复原字符。修后 cornell-box 的 8 个材质 `albedo` 都是 mtl 里的 0.8。OBJ 本身的顶点、纹理坐标、法线、索引数据在修前修后校验和完全相同（cornell-box 和 sponza 都验过），所以只影响材质颜色。
+
 ## 软件遍历在 RISC-V 下编不过
 
 `include/rtm/ftb.hpp` 把 FTB 的 `decompress` 和 `compress` 一起放在 `#ifndef __riscv` 里，所以 kernel 用 `-DTRAX_USE_RT_CORE=0` 编译时 `intersect.hpp:262` 找不到 `decompress(const FTB&, IntersectionTriangle*)`。`decompress` 本身没有用主机专有的东西，守卫范围比需要的大。
