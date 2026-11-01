@@ -73,6 +73,10 @@
 
 修法：三处改为 `read_vec3(data + index)`；`read_vec3`/`read_vec2` 的 token 在换行处也停止，解析完恢复原字符。修后 cornell-box 的 8 个材质 `albedo` 都是 mtl 里的 0.8。OBJ 本身的顶点、纹理坐标、法线、索引数据在修前修后校验和完全相同（cornell-box 和 sponza 都验过），所以只影响材质颜色。
 
+## barrier 不刷缓存，读到的可能是写之前缓存的旧值
+
+`barrier()` 保证之前发出的 store 都已写进 DRAM，但不作废 L1/L2 里的任何行。store 是 uncached 写穿、不更新缓存里的副本，所以一条行如果在被写之前就被某个 TM 读过并留在它的 L1 里，barrier 之后这个 TM 再读还是旧值。只写不读的缓冲（framebuffer 在 PT 阶段）没有这个问题；一个阶段写、下一个阶段读的缓冲，要保证读它的 TM 在写之前没有读过同一条行，否则要么用双缓冲，要么以后给 barrier 加缓存作废。M1 Phase 5 设计混合 kernel 时要考虑这一条。
+
 ## 软件遍历在 RISC-V 下编不过
 
 `include/rtm/ftb.hpp` 把 FTB 的 `decompress` 和 `compress` 一起放在 `#ifndef __riscv` 里，所以 kernel 用 `-DTRAX_USE_RT_CORE=0` 编译时 `intersect.hpp:262` 找不到 `decompress(const FTB&, IntersectionTriangle*)`。`decompress` 本身没有用主机专有的东西，守卫范围比需要的大。

@@ -2,6 +2,8 @@
 #include "stdafx.hpp"
 
 #ifndef __riscv
+#include <mutex>
+#include <condition_variable>
 static std::atomic_uint _next_thread;
 #endif
 
@@ -58,6 +60,43 @@ uint32_t inline thrdid()
 inline uint32_t tm_index(uint32_t id)     { return id >> 16; }
 inline uint32_t tp_index(uint32_t id)     { return (id >> 8) & 0xff; }
 inline uint32_t thread_index(uint32_t id) { return id & 0xff; }
+
+#ifndef __riscv
+static std::mutex _native_barrier_mutex;
+static std::condition_variable _native_barrier_cv;
+static uint32_t _native_barrier_threads = 1, _native_barrier_arrived = 0, _native_barrier_generation = 0;
+
+//Number of std::threads that will take part in barrier(); set before launching them.
+inline void set_native_barrier_threads(uint32_t n) { _native_barrier_threads = n; }
+#endif
+
+//Global barrier: returns once every hardware thread has called it. The work index handed out by
+//fchthrd() restarts from 0 afterwards, and every store issued before the barrier has reached DRAM.
+//Every thread must reach each barrier: a thread that exits early leaves the others waiting forever.
+//Returns the number of barriers completed so far.
+uint32_t inline barrier()
+{
+#ifdef __riscv
+	uint32_t value = 0;
+	asm volatile(".insn u 0x0b, %0, 32\n\t" : "=r" (value)); //custom-0, funct3 0, sub-table slot 4
+	return value;
+#else
+	std::unique_lock<std::mutex> lock(_native_barrier_mutex);
+	uint32_t generation = _native_barrier_generation;
+	if(++_native_barrier_arrived == _native_barrier_threads)
+	{
+		_native_barrier_arrived = 0;
+		_next_thread = 0;
+		++_native_barrier_generation;
+		_native_barrier_cv.notify_all();
+	}
+	else
+	{
+		_native_barrier_cv.wait(lock, [&] { return _native_barrier_generation != generation; });
+	}
+	return _native_barrier_generation;
+#endif
+}
 
 inline void ebreak()
 {

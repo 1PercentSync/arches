@@ -37,3 +37,17 @@ kernel 加了路径循环，`--bounces=N` 控制每条路径最多继续 N 段�
 实现：`ExecutionItem` 加了三个身份字段，TP 执行指令前填入；`src/arches-v2/main.cpp` 的 custom0 子表加了一项。
 
 验证：`make riscv/thrdid-test` 编一个测试 kernel，每个工作项把自己线程的 id 写进 framebuffer；`scripts/m1/phase2-thrdid.sh` 在 2080 预设上跑它并检查。结果 65536 个像素里正好 23552 个不同 id，等于 46 TM × 64 TP × 8 线程，没有越界，每个 TM 恰好 512 个。
+
+## Phase 3 · 全局 barrier（完成）
+
+新自定义指令 `barrier`：custom-0 子表第 4 槽，kernel 侧 `barrier()` 用 `.insn u 0x0b, rd, 32` 发出。和 `fchthrd` 一样是访存型请求，路由到本 TM 的 thread scheduler；线程发出后挂在目标寄存器的 pending 位上，TP 不 halt，模拟不会提前结束。
+
+两级计数：scheduler 先在本地攒够 `TP 数 × 每 TP 线程数` 个请求，才向全局 atomic register file 做一次 AMO_ADD（寄存器 1，到达 TM 数），所以 2080 预设下全局寄存器只承受 46 次到达操作而不是 23552 次。代际协议支持连续使用：scheduler 到齐后先读寄存器 2（代数），再做到达计数；AMO 旧值等于 TM 数减一的那个是最后到的，由它等待 `stores_in_flight` 归零（在途 store 全部落到 DRAM）、把到达计数和工作索引（寄存器 0）清零、再把代数加一；其余 scheduler 轮询代数，变了就放行本地所有线程，并作废自己缓存的工作索引块。因此 barrier 之后 `fchthrd()` 从 0 重新开始，kernel 可以写成 `for 帧 { PT 循环; barrier(); denoiser 循环; barrier(); }`。
+
+约定：barrier 等的是全机所有硬件线程，用它的 kernel 必须让每个线程都走过最后一个 barrier 才退出。barrier 不刷缓存：barrier 之前写的数据之后一定在 DRAM 里，但 L1/L2 里在写之前就缓存过的那条行还是旧值（见 known-issues）。
+
+实现：`UnitThreadScheduler` 加了状态机和两个日志字段（barrier 次数、从本 TM 第一个线程到达到放行的周期数），构造参数加了每 TP 线程数和 TM 数；模拟器汇总多了 "Thread Scheduler" 一段。TP 解码时 U 型自定义指令不再用 rs1 位判断是否访问栈（`barrier` 的立即数会让 rs1 位非零）。原生程序用 mutex 加条件变量实现同样语义，参与数是它启动的线程数，最后到的线程重置原生的 fchthrd 计数器。
+
+验证：`make riscv/barrier-test` 编一个三阶段、两个 barrier 的测试 kernel：阶段一所有像素写 1；阶段二下半区读上半区（必须是 1）后写 2；阶段三上半区读下半区（必须是 2）后写 4。读的都是别的线程在上一阶段写的值，任何一个 barrier 没等齐、store 没落地、索引没重置或两次 barrier 串了，都会出现错误值。`scripts/m1/phase3-barrier.sh` 在模拟器和原生程序上各跑一遍：两边都是下半区 32768 个 2、上半区 32768 个 4，没有错误值。256×256 下整个测试 17949 周期，每个 barrier 平均 4324 周期（含等最慢 TM 的时间）。
+
+另：日志里的 `Threads Launched` 读的是寄存器 0，barrier 重置后只反映当前阶段。

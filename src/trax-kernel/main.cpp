@@ -178,11 +178,32 @@ inline static void thrdid_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_BARRIER
+//Built by `make riscv/barrier-test`: three work loops separated by two barriers. Each loop reads
+//what another thread wrote in the previous loop, so the result is only right if the barrier waited
+//for every thread and every store, and if the work index restarted from 0 after each barrier.
+//Expected framebuffer afterwards: lower half 2, upper half 4. scripts/m1/check-barrier.py checks it.
+inline static void barrier_test(const TRaXKernelArgs& args)
+{
+	const uint n = args.framebuffer_size, half = n / 2;
+	for(uint i = fchthrd(); i < n; i = fchthrd())
+		args.framebuffer[i] = 1;
+	barrier();
+	for(uint i = fchthrd(); i < half; i = fchthrd())
+		args.framebuffer[i] = (args.framebuffer[i + half] == 1) ? 2 : 0x00bad001;
+	barrier();
+	for(uint i = fchthrd(); i < half; i = fchthrd())
+		args.framebuffer[i + half] = (args.framebuffer[i] == 2) ? 4 : 0x00bad002;
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
 #if TRAX_KERNEL_TEST_THRDID
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_BARRIER
+	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif
@@ -331,8 +352,14 @@ int main(int argc, char* argv[])
 	std::vector<std::thread> threads;
 	uint thread_count = 1;
 	thread_count = max(std::thread::hardware_concurrency() - 2u, 1u);
-	for (uint i = 1; i < thread_count; ++i) threads.emplace_back(kernel, args);
-	kernel(args);
+	set_native_barrier_threads(thread_count);
+#if TRAX_KERNEL_TEST_BARRIER
+	auto entry = barrier_test;
+#else
+	auto entry = kernel;
+#endif
+	for (uint i = 1; i < thread_count; ++i) threads.emplace_back(entry, args);
+	entry(args);
 	for (uint i = 1; i < thread_count; ++i) threads[i - 1].join();
 
 	auto stop = std::chrono::high_resolution_clock::now();

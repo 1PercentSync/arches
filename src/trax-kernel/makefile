@@ -31,5 +31,9 @@ riscv/kernel.dump: riscv/kernel
 riscv/thrdid-test: main.cpp $(HEADERS)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_THRDID=1 -I ../../include ./main.cpp -o $@
 
+# Test kernel for the barrier instruction (not part of `all`, not checked in).
+riscv/barrier-test: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include ./main.cpp -o $@
+
 clean:
 	rm -f riscv/*

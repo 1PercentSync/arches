@@ -220,7 +220,10 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		}
 		else if(thread.instr_info.exec_type == ISA::RISCV::ExecType::MEMORY)
 		{
-			if(thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20))
+			//U-type custom requests (fchthrd, barrier) carry no base register: the rs1 bits are part of
+			//the immediate, so they always go to a unit. Everything else may target the thread stack.
+			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
+			if(to_unit)
 			{
 				//check for pipline hazard
 				UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];

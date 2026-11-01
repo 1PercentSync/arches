@@ -94,6 +94,17 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 		//Executes inline in the TP, so it costs one issue slot and no memory traffic.
 		unit->int_regs->registers[instr.u.rd].u64 = (unit->tm_index << 16) | (unit->tp_index << 8) | unit->thread_index;
 	}),
+	InstructionInfo(0x4, "barrier", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
+	{
+		//Global barrier: handled by the TM's thread scheduler, which parks the request until every
+		//hardware thread has arrived. Looks like a load so the thread blocks on rd until released.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::LOAD;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::BARRIER_ADDRESS;
+		return req;
+	}),
 };
 
 const static InstructionInfo isa_custom0_funct3[8] =
@@ -485,6 +496,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM2] = "TRIISECT";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM3] = "SAMPLE2D";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM4] = "THRDID";
+	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM5] = "BARRIER";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM7] = "TRACERAY";
 	ISA::RISCV::isa[ISA::RISCV::CUSTOM_OPCODE0] = ISA::RISCV::TRaX::custom0;
 
@@ -576,10 +588,11 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::LOAD] = l1ds.back();
 		unit_table[(uint)ISA::RISCV::InstrType::STORE] = l1ds.back();
 
-		thread_schedulers.push_back(_new  Units::UnitThreadScheduler(num_tps, tm_index, &atomic_regs, 32));
+		thread_schedulers.push_back(_new  Units::UnitThreadScheduler(num_tps, num_threads, num_tms, tm_index, &atomic_regs, 32));
 		simulator.register_unit(thread_schedulers.back());
 		mem_list.push_back(thread_schedulers.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM0] = thread_schedulers.back();
+		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM5] = thread_schedulers.back();
 
 		//sfu_list.push_back(_new Units::UnitSFU(num_tps_per_tm, 2, 1, num_tps_per_tm));
 		//simulator.register_unit(sfu_list.back());
@@ -775,6 +788,21 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		print_header("RT Core");
 		delta_log(rtc_log, rtcs);
 		rtc_log.print(rtcs.size());
+	}
+
+	{
+		uint64_t barriers = 0, wait_cycles = 0;
+		for(auto* scheduler : thread_schedulers)
+		{
+			barriers += scheduler->log.barriers;
+			wait_cycles += scheduler->log.barrier_wait_cycles;
+		}
+		if(barriers > 0)
+		{
+			print_header("Thread Scheduler");
+			printf("Barriers: %llu\n", (unsigned long long)(barriers / thread_schedulers.size()));
+			printf("Barrier wait cycles: %.0f (per barrier, first local arrival to release, averaged over TMs)\n", (double)wait_cycles / barriers);
+		}
 	}
 
 	float total_energy = total_power * frame_time;
