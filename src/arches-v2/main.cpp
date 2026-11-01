@@ -88,6 +88,12 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 		fr[19].f32 = hit.bc[1];
 		fr[20].u32 = hit.id;
 	}),
+	InstructionInfo(0x3, "thrdid", InstrType::CUSTOM4, Encoding::U, RegFile::INT, EXEC_DECL
+	{
+		//Packed hardware thread identity: [31:16] TM index, [15:8] TP index within the TM, [7:0] thread index within the TP.
+		//Executes inline in the TP, so it costs one issue slot and no memory traffic.
+		unit->int_regs->registers[instr.u.rd].u64 = (unit->tm_index << 16) | (unit->tp_index << 8) | unit->thread_index;
+	}),
 };
 
 const static InstructionInfo isa_custom0_funct3[8] =
@@ -478,6 +484,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM1] = "BOXISECT";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM2] = "TRIISECT";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM3] = "SAMPLE2D";
+	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM4] = "THRDID";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM7] = "TRACERAY";
 	ISA::RISCV::isa[ISA::RISCV::CUSTOM_OPCODE0] = ISA::RISCV::TRaX::custom0;
 

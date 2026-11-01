@@ -166,10 +166,26 @@ inline static void mandelbrot(const TRaXKernelArgs& args)
 	}
 }
 
+#if TRAX_KERNEL_TEST_THRDID
+//Built by `make riscv/thrdid-test`: every work item records the hardware thread that processed it,
+//scripts/m1/check-thrdid.py then verifies the ids decode to valid (TM, TP, thread) triples and that
+//every triple in the configured machine shows up.
+inline static void thrdid_test(const TRaXKernelArgs& args)
+{
+	uint32_t id = thrdid();
+	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+		args.framebuffer[index] = id;
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
+#if TRAX_KERNEL_TEST_THRDID
+	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#endif
 	return 0;
 }
 #else

@@ -423,3 +423,5 @@ out/
 datasets/
 
 ext/
+# test kernels built by src/trax-kernel/makefile
+src/trax-kernel/riscv/thrdid-test

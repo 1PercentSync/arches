@@ -27,5 +27,9 @@ riscv/kernel: main.cpp $(HEADERS)
 riscv/kernel.dump: riscv/kernel
 	$(RISCV_OBJDUMP) -d -x $< > $@
 
+# Test kernel for the thrdid instruction (not part of `all`, not checked in).
+riscv/thrdid-test: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_THRDID=1 -I ../../include ./main.cpp -o $@
+
 clean:
 	rm -f riscv/*

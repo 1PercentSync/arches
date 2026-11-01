@@ -309,7 +309,7 @@ void UnitTP::clock_fall()
 	}
 
 	_log_instruction_issue(thread_id);
-	ISA::RISCV::ExecutionItem exec_item = {thread.pc, &thread.int_regs, &thread.float_regs};
+	ISA::RISCV::ExecutionItem exec_item = {thread.pc, &thread.int_regs, &thread.float_regs, _tm_index, _tp_index, thread_id};
 
 	//Execute
 	bool jump = false;

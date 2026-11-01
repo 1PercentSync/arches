@@ -34,6 +34,31 @@ void reset_fchthrd()
 }
 #endif
 
+//Identity of the hardware thread running this code, packed as [31:16] TM index, [15:8] TP index
+//within the TM, [7:0] thread index within the TP. Constant for the lifetime of the thread.
+//Natively each std::thread gets a unique TP number so work can still be partitioned by id.
+uint32_t inline thrdid()
+{
+#ifdef __riscv
+	uint32_t value = 0;
+	asm volatile(".insn u 0x0b, %0, 24\n\t" : "=r" (value)); //custom-0, funct3 0, sub-table slot 3
+	return value;
+#else
+	static std::atomic_uint _next_native_id;
+	static thread_local uint32_t id = ~0u;
+	if(id == ~0u)
+	{
+		uint32_t n = _next_native_id++;
+		id = ((n / 64) << 16) | ((n % 64) << 8);
+	}
+	return id;
+#endif
+}
+
+inline uint32_t tm_index(uint32_t id)     { return id >> 16; }
+inline uint32_t tp_index(uint32_t id)     { return (id >> 8) & 0xff; }
+inline uint32_t thread_index(uint32_t id) { return id & 0xff; }
+
 inline void ebreak()
 {
 	#ifdef __riscv
