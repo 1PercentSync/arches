@@ -128,10 +128,16 @@ static MemoryRequest waiter(uint port, uint thread)
     return req;
 }
 
-static void test_generations()
+static void test_generations(bool observe = false)
 {
     constexpr uint tms = 2, tps = 2, threads = 2, rounds = 12;
+    uint32_t observed = 0;
     Simulator sim;
+    if(observe) sim.barrier_observer = [&](uint32_t generation) -> cycles_t {
+        require(generation == ++observed, "observer generation missing or repeated");
+        require(sim.stores_in_flight == 0, "observer ran before store drain");
+        return 19;
+    };
     Units::UnitAtomicRegfile atomic(tms);
     atomic.simulator = &sim;
     Units::UnitThreadScheduler a(tps, threads, tms, 0, &atomic, 32);
@@ -183,6 +189,9 @@ static void test_generations()
                     require(ret.data_u32 == generation, "mixed barrier generations");
                     require(arrivals[generation] == tms * tps * threads, "released before all threads arrived");
                     require(sim.stores_in_flight == 0, "released before stores drained");
+                    if(observe) require(sim.boundary_done.load() >= generation &&
+                                        sim.current_cycle >= sim.boundary_ready_cycle,
+                                        "released before charged maintenance completed");
                     require(atomic.iregs[0] == 0, "global work index was not reset");
                     sent[tm][tp][thread] = false;
                     ++returns;
@@ -199,6 +208,7 @@ static void test_generations()
                 }
             }
         ++sim.current_cycle;
+        sim.service_barrier_observer();
     }
     require(returns == tms * tps * threads * rounds, "barrier generations deadlocked");
     require(a.log.barriers == rounds && b.log.barriers == rounds, "barrier completion count wrong");
@@ -265,6 +275,8 @@ int main()
         std::cout << "PASS: older asynchronous result completes before arrival\n";
         test_generations();
         std::cout << "PASS: 12 generations, late arrival, store drain, uneven release, work reset\n";
+        test_generations(true);
+        std::cout << "PASS: 12 observed generations wait for charged cache maintenance\n";
         test_atomic_backpressure();
         std::cout << "PASS: atomic request survives return-path backpressure\n";
         return 0;

@@ -1,5 +1,6 @@
 #pragma once
 #include "synthetic-denoiser.hpp"
+#include "parallel-layout.hpp"
 #include "sim-config.hpp"
 #include <algorithm>
 #include <cmath>
@@ -13,11 +14,25 @@
 
 namespace Arches {
 
+inline ParallelLayout make_parallel_layout(const SimulationConfig& c, uint32_t tms, uint32_t tps, uint32_t threads)
+{
+    ParallelLayout l;
+    l.tms=tms; l.tps=tps; l.threads=threads;
+    l.split=c.get_string("parallel-split")=="thread" ? 1 : 0;
+    const uint32_t units=l.split ? threads : tms;
+    if(units<2) throw std::invalid_argument("parallel split requires at least two allocation units");
+    l.pt_units=std::max(1u,std::min(units-1,(units*c.get_int("pt-share")+50)/100));
+    l.pt_workers=l.split ? tms*tps*l.pt_units : l.pt_units*tps*threads;
+    l.den_workers=tms*tps*threads-l.pt_workers;
+    return l;
+}
+
 struct DenoiserMetrics
 {
     uint64_t cycles = 0, dram_loads = 0, dram_stores = 0, dram_read_bytes = 0, dram_write_bytes = 0;
     uint64_t l1_hits = 0, l1_misses = 0, l1_half_misses = 0;
     uint64_t l2_hits = 0, l2_misses = 0, l2_half_misses = 0;
+    uint64_t l1_uncached=0, l2_uncached=0;
 };
 
 struct DenoiserHost
@@ -100,7 +115,7 @@ struct DenoiserHost
     uint64_t active_workers() const { return std::min(args.worker_count, args.elements); }
     uint64_t expected_stores() const { return 2ull * args.elements + 2 * active_workers(); }
 
-    bool validate(const SyntheticDenoiserArgs& actual, const DenoiserMetrics& m, const char* backend, bool report = true) const
+    bool validate(const SyntheticDenoiserArgs& actual, const DenoiserMetrics& m, const char* backend, bool report = true, float scale = 1.0f) const
     {
         //Independent double-precision reference, with explicit loops over windows/tokens/channels.
         std::vector<double> ref_u(args.elements), ref_y(args.elements);
@@ -112,7 +127,7 @@ struct DenoiserHost
                     for(uint32_t s = 0; s < args.tokens; ++s)
                         sum += double(mixing[guard + t * args.tokens + s])
                              * input[guard + (w * args.tokens + s) * args.channels + c];
-                    ref_u[(w * args.tokens + t) * args.channels + c] = sum;
+                    ref_u[(w * args.tokens + t) * args.channels + c] = sum * scale;
                 }
         for(uint32_t w = 0; w < args.windows; ++w)
             for(uint32_t t = 0; t < args.tokens; ++t)

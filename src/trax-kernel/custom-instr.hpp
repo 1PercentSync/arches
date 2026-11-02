@@ -5,6 +5,8 @@
 #include <mutex>
 #include <condition_variable>
 static std::atomic_uint _next_thread;
+static uint32_t _native_tps=64, _native_slots=1;
+inline void set_native_topology(uint32_t tps, uint32_t slots) { _native_tps=tps; _native_slots=slots; }
 #endif
 
 // uint32_t inline fchthrd()
@@ -51,7 +53,7 @@ uint32_t inline thrdid()
 	if(id == ~0u)
 	{
 		uint32_t n = _next_native_id++;
-		id = ((n / 64) << 16) | ((n % 64) << 8);
+		id = ((n / (_native_tps * _native_slots)) << 16) | (((n / _native_slots) % _native_tps) << 8) | (n % _native_slots);
 	}
 	return id;
 #endif
@@ -126,5 +128,28 @@ rtm::vec4 inline sample2d(Texture2D* texture, rtm::vec2 uv)
 	return rtm::vec4(dst0, dst1, dst2, dst3);
 #else
 	return texture->sample(uv);
+#endif
+}
+
+//Denoiser-only barrier: never resets the global PT work counter.
+#ifndef __riscv
+static std::mutex _den_mutex;
+static std::condition_variable _den_cv;
+static uint32_t _den_expected=1, _den_arrived=0, _den_generation=0;
+inline void set_native_denoiser_threads(uint32_t n) { _den_expected=n; }
+#endif
+inline uint32_t denoiser_barrier()
+{
+#ifdef __riscv
+    uint32_t value;
+    asm volatile(".insn u 0x0b, %0, 40\n\t" : "=r"(value) : : "memory");
+    return value;
+#else
+    std::unique_lock<std::mutex> lock(_den_mutex);
+    const uint32_t generation=_den_generation;
+    if(++_den_arrived==_den_expected)
+    { _den_arrived=0; ++_den_generation; _den_cv.notify_all(); }
+    else _den_cv.wait(lock,[&]{ return _den_generation!=generation; });
+    return _den_generation;
 #endif
 }

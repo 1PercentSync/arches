@@ -83,3 +83,38 @@ ctest --test-dir build/linux-release --output-on-failure
 原生和完整模拟器的五组配置均通过独立 double 参考、guard、NaN 与逐线程完成量校验。最大 64×64、C=16、4×4 窗口：65536 个元素，2097152 MAC，47358 模拟周期，L1 hit 90.80%，L2 hit 52.29%，DRAM 读 526560 字节、写 712704 字节；178176 次 store 与两次张量写入加完成计数严格一致。Phase 3 回归与原有 PT 渲染检查也通过。
 
 实现定义、限制、全部实测及重跑命令见 [Phase 4 说明](phase4-denoiser.md)。脚本为 `scripts/m1/phase4-denoiser.py`，回归为 `tests/phase4.cpp`。下一步是 Phase 5 串行混合；多帧地址复用与缓存旧值问题尚不属于本阶段已解决范围。
+
+
+## Phase 5 · 串行混合（完成，2026-11-02）
+
+新增 `--workload=serial --frames=N`，同一个 `riscv/serial` ELF 在同一次模拟中连续执行 PT → barrier → mixing → barrier → projection → barrier。场景、权重和缓冲只初始化一次，逐帧复用地址，缓存保持连续。按用户要求保留既有合成 denoiser 架构，尚未接真实 RR 或 PT guide。
+
+mixing 结束的全机同步点只失效 U 的缓存 sector，维护按每周期广播一个 32-byte 地址的模型收费，保留其余缓存状态。逐帧改变 U/Y 的值并与独立 double 参考比较，检查 guard、完成量和阶段 DRAM 写请求，记录周期、实际光线数、L1/L2 原始计数、DRAM 字节。同步点观察在 unit 并行更新结束后执行，scheduler 等维护成本到期后才释放线程。普通 PT 与独立 denoiser 不启用该辅助机制。
+
+Cornell-box 32×32、bounces=2，PT 每帧 1024 像素、2751 条光线。两帧 16×16 C4 合成张量：50319 周期；四帧 32×32 C8：103865 周期；四帧非二次幂 6×9 C3：53145 周期；两帧单位矩阵：50319 周期。全部逐帧校验通过；关闭维护时第一帧通过、第二帧投影读到旧 U 并被拒绝。混合 PT 与同一 ELF 的独立硬件 PT 图像完全一致。原生软件 PT 在本次多次弹射用例中仍有图像差异，原因未定位，未把它计作已通过的逐像素正确性对照。
+
+正式代码与重跑入口：`scripts/m1/phase5-serial.py`；新增缓存/复用测试 `tests/phase5.cpp`，Phase 3 测试扩展了 12 轮带维护延迟的同步。Phase 3–5 三组 CTest 和独立 denoiser 原生/模拟回归全部通过。详细原理、统计边界、模型假设、限制和重跑命令见 [Phase 5 说明](phase5-serial.md)。正式实验 JSON、summary.csv 和命令 manifest 位于 `results/m1-phase5/`（Git 忽略）；临时构建、脚本、日志和对照图清理。
+
+
+## Phase 6 · 并行混合（完成，2026-11-02）
+
+新增同 ELF 的 `--workload=parallel`，支持 `--parallel-split=tm|thread --pt-share=百分比`。固定角色先生成 PT 0，随后 denoiser N 与 PT N+1 共跑，最后收尾；启动与收尾计入总周期。两份 framebuffer、U/Y/完成计数按帧号奇偶复用，固定输入和权重共享。保留 Phase 4 合成结构，尚未接 PT guide 或真实 RR。
+
+新增 `denoiser_barrier()` 指令与两级组内同步通路：每 TM 收集本组线程，再向 UnitDenoiserBarrier 汇总；普通 store 携带标记并独立跟踪 denoiser 在途写入。组内同步不等待 PT store，不重置全局 PT 编号或 TM 本地任务块；仅对当前槽 U 作选择性失效并等待维护成本。每轮末全机 barrier 才重置下一帧 PT 任务。
+
+逐帧验证全部张量/guard/完成量、每个 PT 像素恰好写一次、实际 DRAM store/字节及硬件 PT 图像对照，记录真实请求同周期重叠证据与轮次缓存/DRAM统计。七组端到端用例均通过，涵盖两种分流、25/50/75% 请求比例、奇数/偶数帧、非二次幂形状及单位矩阵。关闭维护时第三帧首次复用槽 0，被旧缓存校验拒绝。Phase 3–6 四组 CTest、原串行 ELF 及独立 denoiser 的端到端回归均通过。
+
+Cornell-box 32×32、bounces=2、四帧 16×16 C4 合成张量：本次同 ELF 串行为 82611 周期，TM 50% 为 65006 周期，thread 50% 为 52990 周期；请求同周期计数分别为 2339、3520。这是当前小规模功能基线，不代表真实 RR 性能。完整原理、资源比例、维护模型、统计边界与重跑命令见 [Phase 6 说明](phase6-parallel.md)。正式脚本 `scripts/m1/phase6-parallel.py`，硬件回归 `tests/phase6.cpp`，实验 JSON/CSV/manifest 位于 Git 忽略的 `results/m1-phase6`。Phase 7 的完整实验与归因分析留待下一阶段。
+
+
+## Phase 7 · 实验矩阵（完成，2026-11-02）
+
+完成两套固定六帧负载，每套包含单/双缓冲全机串行、TM 与 thread 两种分流各 25/50/75% 请求比例，共 16 个主数据点和 12 个串并行配对。小负载为 Cornell-box 32×32、den 16×16 C4；较大负载为 Sponza 64×64、den 64×64 C16，均 bounces=2、window=4、seed=1。每套另重复一个独立进程点，原始结果全部一致。
+
+新增 `--serial-buffers=2` 作为匹配 ping-pong 数量的串行主基线，保留单缓冲控制。补全 schema-2 全程/退出尾部缓存统计、uncached 请求、时钟/硬件信息和算法/完成计数工作量；验证阶段+尾部=全程，并拒绝不同工作量或配置的比较。原始数据通过逐帧 double/guard/完成量、每像素唯一写入、实际 store/字节和同 ELF 硬件 PT 图像检查。原串行及奇数帧双缓冲、旧槽反向检查也通过。
+
+小负载双缓冲串行 127370 周期，已测最佳 thread 75% 为 67365 周期、1.891×。Sponza 双缓冲串行 607861 周期，thread 25% 为 420023、TM 50% 为 420181，均约 1.447×，两者仅差 158 周期；Sponza 的 thread 75% 为 657278 周期、0.925×，慢于串行。最佳分配随负载变化，不能只凭命中率解释性能或推断连续比例全局最优。
+
+正式脚本：`scripts/m1/phase7-matrix.py`、`m1_metrics.py`、`phase7-plots.py`。五组 CTest 全部通过，指标回归覆盖加权命中率、尾部缺失、错误工作量/硬件及严格按 Mesh 规则解析真实纹理路径。Sponza 的 24 张 albedo 纹理均记录 SHA-256。矩阵同时记录二进制/ELF/source/config/dataset 指纹，并在结束时核对未改变。
+
+输出 `results/m1-phase7/` 包含全部原始 JSON、summary.csv、comparisons.csv、manifest.json、两套 PNG/SVG 图表及详细报告。实现与重跑说明见 [Phase 7](phase7-matrix.md)，M1 提交摘要见 [一页说明](m1-summary.md)。Phase 1–7 的 M1 功能和首组实验交付齐备；真实 RR、guide 接入、矩阵单元及更广泛架构因果分析仍属于后续阶段。临时编辑脚本、中间构建、日志和对照图清理，正式结果保留。

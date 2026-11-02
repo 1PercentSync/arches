@@ -24,6 +24,8 @@ public:
 	void serialize(std::string file_path);
 	bool deserialize(std::string file_path, const UnitMainMemoryBase& main_mem);
 	void direct_write(paddr_t block_addr, uint8_t* data);
+    //Quiescent, clean read-cache sectors only. Caller models the maintenance latency.
+    uint64_t invalidate_range(paddr_t begin, uint64_t bytes);
 
 protected:
 	struct BlockMetaData

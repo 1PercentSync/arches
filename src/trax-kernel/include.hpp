@@ -1,6 +1,7 @@
 #pragma once
 #include "stdafx.hpp"
 #include "synthetic-denoiser.hpp"
+#include "parallel-layout.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -46,6 +47,11 @@ struct TRaXKernelArgs
 	//Path tracing: 0 traces only the camera ray, N continues each path for up to N more segments.
 	uint32_t max_bounces;
 
-	uint32_t workload; //0: PT; 1: standalone synthetic denoiser
+	uint32_t workload; //0: PT; 1: standalone denoiser; 2: serial; 3: parallel
 	SyntheticDenoiserArgs denoiser;
+    uint32_t frames; //continuous mixed workload
+    SyntheticDenoiserArgs denoiser_other;
+    uint32_t* framebuffer_other;
+    ParallelLayout parallel;
+    uint32_t serial_buffers; //Phase 7 matched ping-pong serial control; default 1 retains Phase 5
 };

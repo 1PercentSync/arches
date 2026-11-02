@@ -379,7 +379,25 @@ void UnitTP::clock_fall()
 			{
 				req.flags.omit_cache = 0b1111;
 				simulator->stores_in_flight++;
+                if(simulator->pt_pixel_writes)
+                    for(uint32_t slot=0;slot<2;++slot)
+                    {
+                        const uint64_t begin=simulator->pt_framebuffer_address[slot];
+                        if(begin && req.vaddr>=begin && req.vaddr<begin+4ull*simulator->pt_framebuffer_pixels)
+                        {
+                            _assert(req.size==4 && (req.vaddr-begin)%4==0);
+                            ++simulator->pt_pixel_writes[slot*simulator->pt_framebuffer_pixels+(req.vaddr-begin)/4];
+                        }
+                    }
+                if(Simulator::contains(simulator->denoiser_write_ranges,req.vaddr))
+                { req.flags.denoiser_store=1; ++simulator->denoiser_stores_in_flight; }
 			}
+            if(simulator->parallel_enabled)
+            {
+                if(thread.instr_info.instr_type==ISA::RISCV::InstrType::CUSTOM7) simulator->pt_issued.store(true);
+                if((req.type==MemoryRequest::Type::LOAD || req.type==MemoryRequest::Type::STORE) &&
+                   Simulator::contains(simulator->denoiser_read_ranges,req.vaddr)) simulator->den_issued.store(true);
+            }
 			_set_dependancies(thread_id);
 			if(req.type == MemoryRequest::Type::BARRIER)
 				thread.barrier_waiting = true;

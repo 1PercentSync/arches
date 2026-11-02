@@ -35,6 +35,30 @@ void Simulator::new_unit_group()
 #define UNIT_LOOP_END }
 #endif
 
+void Simulator::service_barrier_observer()
+{
+    const uint32_t request = boundary_request.load();
+    if(!barrier_observer || request <= boundary_done.load()) return;
+    if(boundary_active != request)
+    {
+        boundary_active = request;
+        boundary_ready_cycle = current_cycle + barrier_observer(request);
+    }
+    if(current_cycle >= boundary_ready_cycle) boundary_done.store(request);
+}
+
+void Simulator::service_group_observer()
+{
+    const uint32_t request=group_request.load();
+    if(request<=group_done.load()) return;
+    if(group_active!=request)
+    {
+        group_active=request;
+        group_ready_cycle=current_cycle+(group_observer ? group_observer(request) : 0);
+    }
+    if(current_cycle>=group_ready_cycle) group_done.store(request);
+}
+
 void Simulator::execute(uint delta, std::function<void()> interval_logger)
 {
 #ifdef USE_TBB
@@ -61,6 +85,10 @@ void Simulator::execute(uint delta, std::function<void()> interval_logger)
 			UNIT_LOOP_END
 
 			current_cycle++;
+            const bool p=pt_issued.exchange(false), d=den_issued.exchange(false);
+            pt_issue_cycles+=p; den_issue_cycles+=d; overlap_issue_cycles+=(p&&d);
+            service_group_observer();
+            service_barrier_observer();
 			if(delta != 0 && current_cycle % delta == 0)
 				interval_logger();
 		}

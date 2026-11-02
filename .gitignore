@@ -431,3 +431,9 @@ src/trax-kernel/riscv/barrier-test
 src/trax-kernel/riscv/denoiser
 results/
 denoiser-result.json
+serial-result.json
+src/trax-kernel/riscv/serial
+
+# Phase 6 generated workload
+src/trax-kernel/riscv/parallel
+parallel-result.json

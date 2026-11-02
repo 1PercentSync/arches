@@ -10,7 +10,7 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 
-HEADERS := $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp) $(wildcard ../../include/synthetic-denoiser*.hpp)
+HEADERS := ../../include/parallel-layout.hpp  $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp) $(wildcard ../../include/synthetic-denoiser*.hpp)
 
 .PHONY: all riscv riscv-dissasm clean
 
@@ -35,9 +35,15 @@ riscv/thrdid-test: main.cpp $(HEADERS)
 riscv/barrier-test: main.cpp $(HEADERS)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include ./main.cpp -o $@
 
+riscv/serial: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@
+
 clean:
 	rm -f riscv/*
 
 # Standalone synthetic denoiser; keeps the checked-in PT kernel untouched.
 riscv/denoiser: main.cpp $(HEADERS) ../../include/synthetic-denoiser.hpp ../../include/synthetic-denoiser-host.hpp
+	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@
+
+riscv/parallel: main.cpp $(HEADERS) ../../include/parallel-layout.hpp
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@

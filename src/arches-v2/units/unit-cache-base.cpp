@@ -81,6 +81,25 @@ void UnitCacheBase::direct_write(paddr_t block_addr, uint8_t* data)
 		_write_sector(block_addr + i * _sector_size, data + i * _sector_size, false);
 }
 
+uint64_t UnitCacheBase::invalidate_range(paddr_t begin, uint64_t bytes)
+{
+    if(!bytes) return 0;
+    uint64_t invalidated = 0;
+    for(paddr_t addr = _get_sector_addr(begin); addr < begin + bytes; addr += _sector_size)
+    {
+        const uint start = _get_set_index(addr) * _associativity;
+        const uint mask = 1u << _get_sector_index(addr);
+        for(uint i = start; i < start + _associativity; ++i)
+            if(_tag_array[i].tag == _get_tag(addr) && (_tag_array[i].valid & mask))
+            {
+                _assert(!(_tag_array[i].dirty & mask));
+                _tag_array[i].valid &= ~mask;
+                ++invalidated;
+            }
+    }
+    return invalidated;
+}
+
 //update lru and returns data pointer to cache line
 uint8_t* UnitCacheBase::_read_sector(paddr_t sector_addr)
 {

@@ -3,14 +3,14 @@
 #include "custom-instr.hpp"
 
 //Every hardware thread participates in both barriers, including idle workers.
-//One fresh stage only: reusing previously read tensor addresses requires a cache policy.
+//Serial mode reuses these addresses; its global mix barrier performs selective cache maintenance.
 inline void run_synthetic_denoiser(const SyntheticDenoiserArgs& a,
-                                   uint32_t rank, uint32_t workers)
+                                   uint32_t rank, uint32_t workers, float scale = 1.0f)
 {
     uint32_t count = 0;
     for(uint32_t task = rank; task < a.elements; task += workers)
     {
-        denoiser_mix_element(a, task);
+        denoiser_mix_element(a, task, scale);
         ++count;
     }
     if(count) a.completed[2 * rank] = count;
