@@ -50,6 +50,7 @@ protected:
 		ISA::RISCV::InstructionInfo instr_info;
 
 		bool halted{false};
+		bool barrier_waiting{false}; //whole-thread wait, independent of the destination register
 
 		struct IBuffer
 		{

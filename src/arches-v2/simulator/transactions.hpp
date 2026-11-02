@@ -28,6 +28,7 @@ struct MemoryRequest
 		AMO_MAXU,
 
 		FCHTHRD,
+		BARRIER, //scheduler control request/return; never forwarded to a cache or DRAM
 	};
 
 	struct Flags

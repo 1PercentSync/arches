@@ -3,9 +3,11 @@
 #include "include.hpp"
 #include "intersect.hpp"
 #include "custom-instr.hpp"
+#include "denoiser.hpp"
 
 #ifndef __riscv
 #include "sim-config.hpp"
+#include "synthetic-denoiser-host.hpp"
 #endif
 
 inline static uint32_t encode_pixel(rtm::vec3 in)
@@ -205,7 +207,9 @@ int main()
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
-	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+    const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
+    if(args.workload == 1) denoiser_kernel(args);
+    else kernel(args);
 #endif
 	return 0;
 }
@@ -217,6 +221,30 @@ int main(int argc, char* argv[])
 	//simulator, so a native run and a simulated run are configured identically.
 	Arches::SimulationConfig sim_config;
 	sim_config.parse(argc, argv);
+
+    if(sim_config.get_string("workload") == "denoiser")
+    {
+        try
+        {
+        const uint32_t n = std::max(std::thread::hardware_concurrency(), 1u);
+        //Native thrdid() packs n as (n/64, n%64, 0); this topology recovers a dense rank.
+        Arches::DenoiserHost data(sim_config, n, 64, 1);
+        TRaXKernelArgs args{};
+        args.workload = 1;
+        args.denoiser = data.args;
+        set_native_barrier_threads(n);
+        std::vector<std::thread> workers;
+        for(uint32_t i = 1; i < n; ++i) workers.emplace_back(denoiser_kernel, std::cref(args));
+        denoiser_kernel(args);
+        for(auto& thread : workers) thread.join();
+        return data.validate(data.args, {}, "native") ? 0 : 1;
+        }
+        catch(const std::exception& e)
+        {
+            fprintf(stderr, "Error: %s\n", e.what());
+            return 1;
+        }
+    }
 
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string dataset_dir = sim_config.get_string("dataset-dir");

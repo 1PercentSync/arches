@@ -48,6 +48,7 @@ void UnitTP::reset()
 		thread.instr.data = 0;
 		thread.i_buffer.paddr = 0;
 		thread.halted = false;
+		thread.barrier_waiting = false;
 
 		for(uint i = 0; i < 32; ++i)
 		{
@@ -86,7 +87,7 @@ void UnitTP::_clear_register_pending(uint thread_id, ISA::RISCV::DstReg dst)
 	if (is_int(dst.type)) thread.int_regs_pending[dst.index] = 0;
 	else                  thread.float_regs_pending[dst.index] = 0;
 
-	if(_check_dependancies(thread_id) == 0)
+	if(!thread.halted && !thread.barrier_waiting && _check_dependancies(thread_id) == 0)
 		 _thread_exec_arbiter.add(thread_id);
 }
 
@@ -96,10 +97,17 @@ void UnitTP::_process_load_return(const MemoryReturn& ret)
 	uint ret_thread_id = dst.pop(4);
 	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	ThreadData& ret_thread = _thread_data[ret_thread_id];
+	if(ret.type == MemoryRequest::Type::BARRIER)
+	{
+		_assert(ret_thread.barrier_waiting);
+		ret_thread.barrier_waiting = false;
+	}
 	for(uint offset = 0, i = 0; offset < ret.size; ++i)
 	{
+		//x0 is architecturally constant, including asynchronous and barrier returns.
+		if(!is_int(dst_reg.type) || dst_reg.index != 0)
+			write_register(&ret_thread.int_regs, &ret_thread.float_regs, dst_reg, ret.data + offset);
 		_clear_register_pending(ret_thread_id, dst_reg);
-		write_register(&ret_thread.int_regs, &ret_thread.float_regs, dst_reg, ret.data + offset);
 		offset += size(dst_reg.type);
 		dst_reg.index++;
 	}
@@ -111,6 +119,15 @@ uint8_t UnitTP::_check_dependancies(uint thread_id)
 
 	const ISA::RISCV::Instruction& instr = thread.instr;
 	const ISA::RISCV::InstructionInfo& instr_info = thread.instr_info;
+
+	//A barrier cannot arrive ahead of an older asynchronous load/SFU result.
+	if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && instr_info.encoding == ISA::RISCV::Encoding::U)
+	{
+		for(uint i = 1; i < 32; ++i)
+			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
+		for(uint i = 0; i < 32; ++i)
+			if(thread.float_regs_pending[i]) return thread.float_regs_pending[i];
+	}
 
 	uint8_t* dst_pending = instr_info.dst_reg_type == ISA::RISCV::RegFile::INT ? thread.int_regs_pending : thread.float_regs_pending;
 	uint8_t* src_pending = instr_info.src_reg_type == ISA::RISCV::RegFile::INT ? thread.int_regs_pending : thread.float_regs_pending;
@@ -194,6 +211,13 @@ bool UnitTP::_decode(uint thread_id)
 bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type, DecodePhase& phase)
 {
 	ThreadData& thread = _thread_data[thread_id];
+
+	if(thread.barrier_waiting)
+	{
+		phase = DecodePhase::DATA_HAZARD;
+		stalling_instr_type = ISA::RISCV::InstrType::CUSTOM5;
+		return false;
+	}
 
 	//Check for data hazards
 	ISA::RISCV::InstrType type = (ISA::RISCV::InstrType)_check_dependancies(thread_id);
@@ -357,6 +381,8 @@ void UnitTP::clock_fall()
 				simulator->stores_in_flight++;
 			}
 			_set_dependancies(thread_id);
+			if(req.type == MemoryRequest::Type::BARRIER)
+				thread.barrier_waiting = true;
 
 			UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
 			mem->write_request(req);
@@ -398,7 +424,7 @@ void UnitTP::clock_fall()
 	{
 		thread.instr.data = reinterpret_cast<uint32_t*>(_cheat_memory)[thread.pc / 4];
 		thread.instr_info = thread.instr.get_info();
-		if(_check_dependancies(thread_id) != 0)
+		if(thread.barrier_waiting || _check_dependancies(thread_id) != 0)
 			_thread_exec_arbiter.remove(thread_id);
 	}
 

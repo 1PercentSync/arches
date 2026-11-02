@@ -6,6 +6,7 @@
 #include "trax-kernel/include.hpp"
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
+#include "synthetic-denoiser-host.hpp"
 
 namespace Arches {
 
@@ -96,10 +97,10 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 	}),
 	InstructionInfo(0x4, "barrier", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
 	{
-		//Global barrier: handled by the TM's thread scheduler, which parks the request until every
-		//hardware thread has arrived. Looks like a load so the thread blocks on rd until released.
+		//The dedicated request type parks the entire issuing thread, even if rd is x0 or unused.
+		//The scheduler returns this same type only when this barrier generation is complete.
 		MemoryRequest req;
-		req.type = MemoryRequest::Type::LOAD;
+		req.type = MemoryRequest::Type::BARRIER;
 		req.size = sizeof(uint32_t);
 		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
 		req.vaddr = Units::UnitThreadScheduler::BARRIER_ADDRESS;
@@ -164,13 +165,30 @@ typedef Units::UnitCache UnitL1Cache;
 typedef rtm::FTB PrimBlocks;
 typedef Units::TRaX::UnitRTCore<rtm::CWBVH::Node, PrimBlocks> UnitRTCore;
 
-static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size)
+static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, uint num_tms, uint num_tps, uint num_threads)
 {
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string datasets_folder = ensure_trailing_slash(sim_config.get_string("dataset-dir"));
 	std::string cache_folder = datasets_folder + "cache/";
 
 	TRaXKernelArgs args{};
+    if(sim_config.get_string("workload") == "denoiser")
+    {
+        args.workload = 1;
+        DenoiserHost data(sim_config, num_tms * num_tps * num_threads, num_tps, num_threads);
+        if(heap_address + data.storage_bytes + 4096 >= (256ull << 20))
+            throw std::invalid_argument("denoiser exceeds simulator readback address window");
+        args.denoiser = data.args;
+        args.denoiser.input = write_vector(drams, xbar, 256, data.input, heap_address) + DenoiserHost::guard;
+        args.denoiser.mixing_weights = write_vector(drams, xbar, 256, data.mixing, heap_address) + DenoiserHost::guard;
+        args.denoiser.channel_weights = write_vector(drams, xbar, 256, data.weights, heap_address) + DenoiserHost::guard;
+        args.denoiser.intermediate = write_vector(drams, xbar, 256, data.intermediate, heap_address) + DenoiserHost::guard;
+        args.denoiser.output = write_vector(drams, xbar, 256, data.output, heap_address) + DenoiserHost::guard;
+        args.denoiser.completed = write_vector(drams, xbar, 256, data.completed, heap_address) + DenoiserHost::guard;
+        paddr_t address = TRAX_KERNEL_ARGS_ADDRESS;
+        write_array(drams, xbar, 256, reinterpret_cast<const uint8_t*>(&args), sizeof(args), address);
+        return args;
+    }
 	args.framebuffer_width = sim_config.get_int("framebuffer-width");
 	args.framebuffer_height = sim_config.get_int("framebuffer-height");
 	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
@@ -544,7 +562,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_write(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
-	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride);
+	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, num_tms, num_tps, num_threads);
 	heap_address = align_to(partition_stride, heap_address);
 
 	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
@@ -638,6 +656,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
 	#if TRAX_USE_RT_CORE
+		if(kernel_args.workload != 1)
+		{
 		rtc_config.num_clients = num_tps;
 		rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
 		rtc_config.tri_base_addr = (paddr_t)kernel_args.ft_blocks;
@@ -649,6 +669,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		simulator.register_unit(rtcs.back());
 		mem_list.push_back(rtcs.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM7] = rtcs.back();
+		}
 	#endif
 
 		unit_tables.emplace_back(unit_table);
@@ -805,6 +826,27 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		}
 	}
 
+    bool denoiser_ok = true;
+    if(kernel_args.workload == 1)
+    {
+        DenoiserHost reference(sim_config, num_tms * num_tps * num_threads, num_tps, num_threads);
+        auto actual = kernel_args.denoiser;
+        auto map_float = [&](const float* p) { return reinterpret_cast<float*>(vec_mem.data() + reinterpret_cast<uintptr_t>(p)); };
+        actual.input = map_float(actual.input);
+        actual.mixing_weights = map_float(actual.mixing_weights);
+        actual.channel_weights = map_float(actual.channel_weights);
+        actual.intermediate = map_float(actual.intermediate);
+        actual.output = map_float(actual.output);
+        actual.completed = reinterpret_cast<uint32_t*>(vec_mem.data() + reinterpret_cast<uintptr_t>(actual.completed));
+        DenoiserMetrics metrics;
+        metrics.cycles = frame_cycles;
+        metrics.dram_loads = dram_log.loads; metrics.dram_stores = dram_log.stores;
+        metrics.dram_read_bytes = dram_log.bytes_read; metrics.dram_write_bytes = dram_log.bytes_written;
+        metrics.l1_hits = l1d_log.hits; metrics.l1_misses = l1d_log.misses; metrics.l1_half_misses = l1d_log.half_misses;
+        metrics.l2_hits = l2_log.hits; metrics.l2_misses = l2_log.misses; metrics.l2_half_misses = l2_log.half_misses;
+        denoiser_ok = reference.validate(actual, metrics, "simulator");
+    }
+
 	float total_energy = total_power * frame_time;
 
 	print_header("Performance Summary");
@@ -812,21 +854,24 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else              printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(kernel_args.workload != 1) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else              printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(kernel_args.workload != 1) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 	printf("Simulation time: %.0f s\n", simulation_time);
 	printf("MSIPS: %.2f\n", simulator.current_cycle * tps.size() / simulation_time / 1'000'000.0);
 
-	stbi_flip_vertically_on_write(true);
-	stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, vec_mem.data() + (size_t)kernel_args.framebuffer, 0);
+    if(kernel_args.workload != 1)
+    {
+        stbi_flip_vertically_on_write(true);
+        stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, vec_mem.data() + (size_t)kernel_args.framebuffer, 0);
+    }
 
 	for(auto& tp : tps) delete tp;
 	for(auto& sfu : sfus) delete sfu;
@@ -835,6 +880,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& rtc : rtcs) delete rtc;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
+	if(!denoiser_ok) throw std::runtime_error("synthetic denoiser validation failed");
 }}}
 
 int main(int argc, char* argv[])
@@ -845,6 +891,21 @@ int main(int argc, char* argv[])
 	sim_config.set_param("kernel-path", Arches::get_default_kernel_path());
 	sim_config.parse(argc, argv);
 
-	Arches::TRaX::run_sim_trax(sim_config);
+    try
+    {
+        if(sim_config.get_string("workload") == "denoiser" && sim_config.get_string("kernel-path") == Arches::get_default_kernel_path())
+        {
+            auto path = std::filesystem::path(ARCHES_DEFAULT_KERNEL_PATH).parent_path() / "denoiser";
+            if(!std::filesystem::exists(path))
+                throw std::invalid_argument("build src/trax-kernel/riscv/denoiser or pass --kernel-path");
+            sim_config.set_param("kernel-path", path.generic_string());
+        }
+        Arches::TRaX::run_sim_trax(sim_config);
+    }
+    catch(const std::exception& e)
+    {
+        fprintf(stderr, "Error: %s\n", e.what());
+        return 1;
+    }
 	return 0;
 }

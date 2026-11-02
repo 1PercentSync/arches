@@ -10,7 +10,7 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 
-HEADERS := $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp)
+HEADERS := $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp) $(wildcard ../../include/synthetic-denoiser*.hpp)
 
 .PHONY: all riscv riscv-dissasm clean
 
@@ -37,3 +37,7 @@ riscv/barrier-test: main.cpp $(HEADERS)
 
 clean:
 	rm -f riscv/*
+
+# Standalone synthetic denoiser; keeps the checked-in PT kernel untouched.
+riscv/denoiser: main.cpp $(HEADERS) ../../include/synthetic-denoiser.hpp ../../include/synthetic-denoiser-host.hpp
+	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@

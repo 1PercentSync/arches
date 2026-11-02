@@ -1,5 +1,6 @@
 #pragma once
 #include "stdafx.hpp"
+#include "synthetic-denoiser.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -44,4 +45,7 @@ struct TRaXKernelArgs
 
 	//Path tracing: 0 traces only the camera ray, N continues each path for up to N more segments.
 	uint32_t max_bounces;
+
+	uint32_t workload; //0: PT; 1: standalone synthetic denoiser
+	SyntheticDenoiserArgs denoiser;
 };

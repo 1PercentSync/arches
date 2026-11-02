@@ -78,7 +78,8 @@ uint32_t inline barrier()
 {
 #ifdef __riscv
 	uint32_t value = 0;
-	asm volatile(".insn u 0x0b, %0, 32\n\t" : "=r" (value)); //custom-0, funct3 0, sub-table slot 4
+	//Tell the compiler that shared memory may change across this synchronization point.
+	asm volatile(".insn u 0x0b, %0, 32\n\t" : "=r" (value) : : "memory"); //custom-0, funct3 0, sub-table slot 4
 	return value;
 #else
 	std::unique_lock<std::mutex> lock(_native_barrier_mutex);

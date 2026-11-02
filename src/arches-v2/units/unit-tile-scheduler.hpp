@@ -110,11 +110,14 @@ public:
 				_on_atomic_return(ret.data_u32);
 			}
 		}
-		else if(_request_network.is_read_valid(0) && !_current_request_valid)
+		//Already released threads may enter the next generation immediately. Keep their
+		//requests queued until the old waiter list has been completely released and cleared.
+		else if(_barrier_state != BarrierState::RELEASE && _request_network.is_read_valid(0) && !_current_request_valid)
 		{
 			MemoryRequest request = _request_network.read(0);
-			if(request.paddr == BARRIER_ADDRESS)
+			if(request.type == MemoryRequest::Type::BARRIER)
 			{
+				_assert(request.paddr == BARRIER_ADDRESS);
 				if(_barrier_waiters.empty()) _barrier_first_arrival = simulator->current_cycle;
 				_barrier_waiters.push_back(request);
 			}

@@ -33,7 +33,8 @@ public:
 	{
 		_request_network.clock();
 
-		if (_request_network.is_read_valid(0))
+		//A full return path must not let a new request overwrite the unserved one.
+		if (!_current_request_valid && _request_network.is_read_valid(0))
 		{
 			_current_request = _request_network.read(0);
 			_current_request_valid = true;
@@ -42,9 +43,9 @@ public:
 
 	void clock_fall() override
 	{
-		if (_current_request_valid)
+		//Always clock the return network, even when it backpressures this request.
+		if (_current_request_valid && (_current_request.type == MemoryRequest::Type::STORE || _return_network.is_write_valid(0)))
 		{
-			if (_current_request.type != MemoryRequest::Type::STORE && !_return_network.is_write_valid(0)) return;
 
 			uint32_t reg_index = (_current_request.paddr >> 2) & 0b1'1111;
 			uint32_t request_data = _current_request.data_u32;

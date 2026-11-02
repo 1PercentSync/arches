@@ -426,3 +426,8 @@ ext/
 # test kernels built by src/trax-kernel/makefile
 src/trax-kernel/riscv/thrdid-test
 src/trax-kernel/riscv/barrier-test
+
+# Phase 4 generated kernel and experiment outputs
+src/trax-kernel/riscv/denoiser
+results/
+denoiser-result.json

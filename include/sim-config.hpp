@@ -79,6 +79,13 @@ public:
 		set_param("pregen-rays", 0);
 		set_param("pregen-bounce", 1);
 		set_param("bounces", 0);
+        set_param("workload", "pt");
+        set_param("denoiser-height", 16);
+        set_param("denoiser-width", 16);
+        set_param("denoiser-window", 4);
+        set_param("denoiser-channels", 4);
+        set_param("denoiser-seed", 1);
+        set_param("denoiser-pattern", "random");
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
 	}
@@ -97,6 +104,12 @@ public:
 			}
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
+
+        if(get_string("workload") != "pt" && get_string("workload") != "denoiser")
+        {
+            printf("Error: workload must be pt or denoiser\n");
+            exit(1);
+        }
 
 		set_param("arch-id", index_of(arch_names, get_string("arch-name"), "arch-name"));
 
