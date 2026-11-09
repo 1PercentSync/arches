@@ -305,7 +305,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	Units::UnitTexture::Configuration tu_config;
 
 	UnitRTCore::Configuration rtc_config;
-	rtc_config.max_rays = 64;
+	rtc_config.max_rays = 128; //TTU accepts 4 warps of rays before queueing (ttu-bench, measured on AD103 and GA102)
 	rtc_config.num_cache_ports = 4;
 
 #elif 0 //RTX 3070 ish
@@ -604,6 +604,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 #if TRAX_USE_RT_CORE
 	l1d_config.num_ports += num_tps;
 	l1d_config.crossbar_width *= 2;
+	if(sim_config.get_int("max-rays") > 0) rtc_config.max_rays = sim_config.get_int("max-rays");
+	printf("RT core rays: %u per TM\n", rtc_config.max_rays);
 #endif
 
 	for(uint tm_index = 0; tm_index < num_tms; ++tm_index)
