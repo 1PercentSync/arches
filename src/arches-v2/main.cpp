@@ -243,7 +243,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 
 static void run_sim_trax(SimulationConfig& sim_config)
 {
-#if 0 //RTX 4090 ish
+#if 1 //RTX 4090 ish
 	//Compute
 	double core_clock = 2235.0e6;
 	double dram_clock = 5250.0e6;
@@ -301,6 +301,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	l1d_config.latency = 39;
 
 	UnitL1Cache::PowerConfig l1d_power_config;
+
+	Units::UnitTexture::Configuration tu_config;
 
 	UnitRTCore::Configuration rtc_config;
 	rtc_config.max_rays = 64;
