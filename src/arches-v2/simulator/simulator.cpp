@@ -38,8 +38,13 @@ void Simulator::new_unit_group()
 void Simulator::execute(uint delta, std::function<void()> interval_logger)
 {
 #ifdef USE_TBB
+	//Use every hardware thread the process is allowed to run on (tbb::info::default_concurrency honours the
+	//affinity mask, so container CPU limits are respected). The host thread count has nothing to do with the
+	//simulated hardware: units only talk through ports between the rise and fall phases, so results are the
+	//same for any concurrency.
 	tbb::task_arena::constraints arena_constraints;
-	arena_constraints.set_max_concurrency(8);
+	arena_constraints.set_max_concurrency(tbb::info::default_concurrency());
+	printf("Simulator host threads: %d\n", arena_constraints.max_concurrency);
 	//arena_constraints.set_max_threads_per_core(1);
 	//arena_constraints.set_core_type(tbb::info::core_types().back());
 
