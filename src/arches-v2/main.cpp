@@ -296,8 +296,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	l1d_config.policy = Units::UnitCacheBase::Policy::LRU;
 	l1d_config.num_banks = 8;
 	l1d_config.crossbar_width = l1d_config.num_banks;
-	l1d_config.num_mshr = 512;
-	l1d_config.num_subentries = 16;
+	l1d_config.num_mshr = 384;       //Accel-Sim: 8 per resident warp, 48 warps per SM
+	l1d_config.num_subentries = 48;  //Accel-Sim: one per resident warp
 	l1d_config.latency = 39;
 
 	UnitL1Cache::PowerConfig l1d_power_config;
