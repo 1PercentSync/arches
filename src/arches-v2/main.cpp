@@ -250,7 +250,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	uint64_t stack_size = 512;
 	uint num_tms = 128;
 	uint num_tps = 128;
-	uint num_threads = 12;
+	uint max_threads_per_tp = 12; //1536 threads per SM
+	uint tm_regfile = 65536;
 
 	//Memory
 	uint64_t block_size = CACHE_BLOCK_SIZE;
@@ -311,7 +312,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	uint64_t stack_size = 512;
 	uint num_tms = 46;
 	uint num_tps = 128;
-	uint num_threads = 12;
+	uint max_threads_per_tp = 12; //1536 threads per SM
+	uint tm_regfile = 65536;
 
 	//Memory
 	double dram_clock = 3500.0e6;
@@ -368,7 +370,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 #elif 1 //Turing spec
 #if 1 //RTX 2080
 	double core_clock = 1515.0e6;
-	uint num_threads = 8;
+	uint max_threads_per_tp = 16; //1024 threads per SM; also the UnitTP 4-bit thread id limit
+	uint tm_regfile = 65536;
 	uint num_tps = 64;
 	uint num_tms = 46;
 	uint64_t stack_size = 1024;
@@ -378,7 +381,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	uint partition_stride = 1 << 12;
 #else //RTX 2060
 	double core_clock = 1365.0e6;
-	uint num_threads = 1;
+	uint max_threads_per_tp = 16;
+	uint tm_regfile = 65536;
 	uint num_tps = 64;
 	uint num_tms = 30;
 	uint64_t stack_size = 512;
@@ -436,7 +440,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	rtc_config.num_cache_ports = 4;
 #else //TRaX 1.0
 	double core_clock = 1000.0e6;
-	uint num_threads = 1;
+	uint max_threads_per_tp = 1;
+	uint tm_regfile = 32 * 128; //128x32 RF per TP
 	uint num_tps = 32;
 	uint num_tms = 32;
 	uint num_rays = 32;
@@ -541,6 +546,30 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	vec_mem.resize(256 << 20);
 
 	paddr_t heap_address = elf.load(vec_mem.data());
+
+	//Registers per thread: counted from the kernel's executable sections unless --pt-regs overrides it
+	uint regs_per_thread = sim_config.get_int("pt-regs");
+	if(regs_per_thread == 0)
+	{
+		ISA::RISCV::RegisterUsage usage;
+		for(const auto& section : elf.section_header->arr)
+		{
+			if(section.sh_type != ELF::SectionHeader::ArrayElement::SH_TYPE::SHT_PROGBITS || !(section.sh_flags.u64 & 0x4)) continue; //SHF_EXECINSTR
+			ISA::RISCV::RegisterUsage s = ISA::RISCV::scan_register_usage((const uint32_t*)(vec_mem.data() + section.sh_addr.u64), section.sh_size.u64 / 4);
+			usage.int_regs |= s.int_regs;
+			usage.float_regs |= s.float_regs;
+		}
+		regs_per_thread = usage.count();
+		printf("Kernel registers: %u (%u int, %u float)\n", regs_per_thread, std::popcount(usage.int_regs), std::popcount(usage.float_regs));
+	}
+	uint num_threads = std::min(max_threads_per_tp, tm_regfile / regs_per_thread / num_tps);
+	if(num_threads == 0)
+	{
+		printf("Error: %u registers per thread does not fit one thread per TP in a %u-register TM with %u TPs\n", regs_per_thread, tm_regfile, num_tps);
+		exit(1);
+	}
+	printf("Occupancy: %u threads per TP, %u regs/thread, %.0f%% of the TM register file\n",
+		num_threads, regs_per_thread, 100.0 * num_threads * num_tps * regs_per_thread / tm_regfile);
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_write(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 

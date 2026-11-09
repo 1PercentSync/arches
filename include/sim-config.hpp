@@ -81,6 +81,7 @@ public:
 		set_param("bounces", 0);
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
+		set_param("pt-regs", 0); //0: count them in the kernel binary
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.

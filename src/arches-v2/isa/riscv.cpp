@@ -815,10 +815,39 @@ InstructionInfo const isa_OP_0x68_FP[4] = //r.rs2
 	{
 		unit->float_regs->registers[instr.r.rd].f32 = static_cast<float>(unit->int_regs->registers[instr.r.rs1].s64);
 	}),
-	InstructionInfo(0b0'0011, "fcvt.s.lu", InstrType::CONVERT, Encoding::R, RegFile::FLOAT, RegFile::INT, EXEC_DECL 
+	InstructionInfo(0b0'0011, "fcvt.s.lu", InstrType::CONVERT, Encoding::R, RegFile::FLOAT, RegFile::INT, EXEC_DECL
 	{
 		unit->float_regs->registers[instr.r.rd].f32 = static_cast<float>(unit->int_regs->registers[instr.r.rs1].u64);
 	}),
 };
+
+RegisterUsage scan_register_usage(const uint32_t* words, size_t count)
+{
+	RegisterUsage usage;
+	for(size_t i = 0; i < count; ++i)
+	{
+		Instruction instr(words[i]);
+		InstructionInfo info;
+		try { info = instr.get_info(); }
+		catch(const std::exception&) { continue; } //data or padding, not an instruction
+
+		//Same operand roles as UnitTP::_check_dependancies: S-type's rs2 is the stored value and lives in the dst file
+		uint32_t& dst = info.dst_reg_type == RegFile::INT ? usage.int_regs : usage.float_regs;
+		uint32_t& src = info.src_reg_type == RegFile::INT ? usage.int_regs : usage.float_regs;
+		switch(info.encoding)
+		{
+		case Encoding::R:  dst |= 1u << instr.rd; src |= (1u << instr.rs1) | (1u << instr.rs2); break;
+		case Encoding::R4: dst |= 1u << instr.rd; src |= (1u << instr.rs1) | (1u << instr.rs2) | (1u << instr.rs3); break;
+		case Encoding::I:  dst |= 1u << instr.rd; src |= 1u << instr.rs1; break;
+		case Encoding::S:  dst |= 1u << instr.rs2; src |= 1u << instr.rs1; break;
+		case Encoding::B:  src |= (1u << instr.rs1) | (1u << instr.rs2); break;
+		case Encoding::U:
+		case Encoding::J:  dst |= 1u << instr.rd; break;
+		default: break;
+		}
+	}
+	usage.int_regs &= ~1u; //x0 is not storage
+	return usage;
+}
 
 }}}
