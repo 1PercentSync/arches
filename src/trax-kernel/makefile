@@ -14,7 +14,7 @@ HEADERS := ../../include/parallel-layout.hpp  $(wildcard *.hpp) $(wildcard ../..
 
 .PHONY: all riscv riscv-dissasm clean
 
-all: riscv riscv-dissasm
+all: riscv
 
 # "riscv" is also the output directory, so the real targets are the files inside it.
 riscv: riscv/kernel
@@ -47,3 +47,10 @@ riscv/denoiser: main.cpp $(HEADERS) ../../include/synthetic-denoiser.hpp ../../i
 
 riscv/parallel: main.cpp $(HEADERS) ../../include/parallel-layout.hpp
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@
+
+# Generated output directories are intentionally absent from the source package.
+riscv/kernel riscv/kernel.dump riscv/thrdid-test riscv/barrier-test riscv/serial riscv/denoiser riscv/parallel: | riscv-dir
+
+.PHONY: riscv-dir
+riscv-dir:
+	@mkdir -p riscv

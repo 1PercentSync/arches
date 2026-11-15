@@ -18,7 +18,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     message(STATUS
       "Arches: ignoring VCPKG_ROOT at '${_arches_vcpkg_root}' (vcpkg bundled with Visual Studio). "
       "Use a standalone vcpkg clone instead: set VCPKG_ROOT to it or pass "
-      "-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake (see STARTUP_GUIDE.md).")
+      "-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake.")
   elseif(EXISTS "${_arches_vcpkg_toolchain}")
     set(CMAKE_TOOLCHAIN_FILE "${_arches_vcpkg_toolchain}"
         CACHE FILEPATH "Vcpkg toolchain file (auto-detected from VCPKG_ROOT)")
@@ -50,7 +50,7 @@ set(ARCHES_RUNTIME_DEBUG_DIR "${PROJECT_SOURCE_DIR}/build/debug")
 set(ARCHES_RUNTIME_RELEASE_DIR "${PROJECT_SOURCE_DIR}/build/release")
 set(ARCHES_RAMULATOR_CONFIG_DIR "${PROJECT_SOURCE_DIR}/src/arches-v2/units/ramulator/config-files")
 
-# The prebuilt kernel checked into the source tree is staged next to the executables.
+# Build the RISC-V kernel from src/trax-kernel before running the simulator.
 set(ARCHES_DEFAULT_KERNEL_PATH "${PROJECT_SOURCE_DIR}/src/trax-kernel/riscv/kernel")
 
 find_package(TBB CONFIG QUIET)
@@ -74,7 +74,7 @@ if(_arches_missing_deps)
   string(REPLACE ";" ", " _arches_missing_str "${_arches_missing_deps}")
   message(FATAL_ERROR
     "Arches could not find required dependencies: ${_arches_missing_str}.\n"
-    "See STARTUP_GUIDE.md for setup. Quick options:\n"
+    "Dependency setup options:\n"
     "  vcpkg:         set the VCPKG_ROOT environment variable,\n"
     "                 or pass -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake\n"
     "  Ubuntu/Debian: sudo apt install -y libtbb-dev libyaml-cpp-dev libspdlog-dev\n"
@@ -154,8 +154,3 @@ if(TARGET arches)
   set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY VS_STARTUP_PROJECT arches)
 endif()
 
-option(ARCHES_BUILD_TESTS "Build M1 hardware and workload regressions" OFF)
-if(ARCHES_BUILD_TESTS)
-  enable_testing()
-  add_subdirectory(tests)
-endif()
