@@ -12,7 +12,11 @@ DATASETS="${ARCHES_DATASET_DIR:-$ROOT/datasets}"
 
 make -B -C "$ROOT/src/trax-kernel" riscv/stack-test STACK_TEST_BYTES="$BYTES"
 mkdir -p "$OUT"
-( cd "$OUT" && "$BIN" --scene-name=cornell-box --framebuffer-width=32 --framebuffer-height=32 --dataset-dir="$DATASETS" \
-    --stack-size="$STACK" --max-threads="$THREADS" --kernel-path="$ROOT/src/trax-kernel/riscv/stack-test" > run.log 2>&1 )
+# Run through Python to read the simulator's peak resident memory, which the stacks dominate.
+( cd "$OUT" && python3 -I -c 'import resource, subprocess, sys
+code = subprocess.run(sys.argv[1:], stdout=open("run.log", "w"), stderr=subprocess.STDOUT).returncode
+print(f"Peak host memory: {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20:.2f} GiB")
+sys.exit(code)' "$BIN" --scene-name=cornell-box --framebuffer-width=32 --framebuffer-height=32 --dataset-dir="$DATASETS" \
+    --stack-size="$STACK" --max-threads="$THREADS" --kernel-path="$ROOT/src/trax-kernel/riscv/stack-test" )
 grep -E "^Cycles:|^Occupancy:" "$OUT/run.log" || true
 uv run -q --with pillow python3 -I "$ROOT/scripts/m1/check-stack.py" "$OUT/arches-out.png" "$(( BYTES / 4 ))"
