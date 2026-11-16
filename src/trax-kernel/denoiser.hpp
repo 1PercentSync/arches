@@ -20,6 +20,33 @@ inline static uint32_t den_key_token(uint32_t k, int32_t x0, int32_t y0, int32_t
 	return y * width + x;
 }
 
+//Copies n floats, a multiple of 8, from memory to the stack with 8 loads in flight at a time
+inline static void den_load(float* dst, const float* src, uint32_t n)
+{
+	for(uint32_t i = 0; i < n; i += 8)
+	{
+		const float a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3], e = src[i + 4], f = src[i + 5], g = src[i + 6], h = src[i + 7];
+		dst[i] = a, dst[i + 1] = b, dst[i + 2] = c, dst[i + 3] = d, dst[i + 4] = e, dst[i + 5] = f, dst[i + 6] = g, dst[i + 7] = h;
+	}
+}
+
+//The block on one window, reading the pass's input region
+inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_t window)
+{
+	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
+	const float* in = args.den_tokens + (pass % args.den_regions) * width * height * C;
+	const int32_t x0 = 8 * (window % (width / 8)), y0 = 8 * (window / (width / 8));
+
+	float keys[96 * C];
+	for(uint32_t k = 0; k < 96; ++k)
+		den_load(keys + k * C, in + den_key_token(k, x0, y0, width, height) * C, C);
+
+	float checksum = 0.0f; //placeholder for the rest of the block: a position-weighted sum of the key tokens
+	for(uint32_t i = 0; i < 96 * C; ++i)
+		checksum += keys[i] * (float)(i + 1);
+	__builtin_memcpy(&args.framebuffer[window], &checksum, sizeof(checksum));
+}
+
 //Synthetic denoiser: one Swin block over every 8x8 token window, den_passes times, a barrier after each pass
 inline static void denoiser(const TRaXKernelArgs& args)
 {
@@ -30,13 +57,7 @@ inline static void denoiser(const TRaXKernelArgs& args)
 		for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
 		{
 			if(index % 32) continue;
-			const uint32_t window = index / 32;
-			const int32_t x0 = 8 * (window % (args.den_width / 8)), y0 = 8 * (window / (args.den_width / 8));
-
-			uint32_t checksum = 0; //placeholder for the block: a checksum of the window's key tokens
-			for(uint32_t k = 0; k < 96; ++k)
-				checksum += (k + 1) * den_key_token(k, x0, y0, args.den_width, args.den_height);
-			args.framebuffer[window] = checksum;
+			den_window(args, pass, index / 32);
 		}
 		barrier();
 	}
