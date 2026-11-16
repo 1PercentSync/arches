@@ -26,9 +26,9 @@
 
 ### 4.2 主机侧缓冲区和参数
 
-- [ ] `TRaXKernelArgs` 加 arena 指针、权重指针、层配置（C、头数、MLP 分支数、网格宽高）
-- [ ] `main.cpp` 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-layers` 等）
-- [ ] `initilize_buffers` 分配 arena 和权重缓冲，填随机 float
+- [x] `TRaXKernelArgs` 加 token 区域指针、权重指针、block 配置（C、头数、网格宽高、遍数、区域数）；MLP 分支数不设字段，kernel 里用 C/8
+- [ ] `main.cpp` 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-passes`）；头数由模拟器按 C 查表填（32/64 → 2，96/128 → 4，160 → 8）
+- [ ] `initilize_buffers` 分配 token 区域和权重缓冲（每一遍一套权重），填随机 float
 - [ ] 缩 DRAM partition（`dram_config.size`）
 - [ ] 写一个最小测试 kernel：从 arena 和权重各读一个值写进 framebuffer，原生和模拟一致
 - [ ] 验证：测试 kernel 通过
@@ -93,6 +93,7 @@
 
 - token 区域按 `[H][W][C]` 排 f32，token (x, y) 在 `base + (y·W + x)·C·4`。
 - 每个窗口把 K 个 key 各读一次、每个权重元素各读一次、Q 个 token 各写一次。中间结果都在栈上，不产生访存。
+- 同一遍里所有窗口读同一套权重；每一遍有自己的一套（第 p 遍读第 p 套），和真实模型里每层各有权重一致。
 - 边框落在图像外的 token 做镜像，每个窗口都读满 K 个。
 - 窗口位置固定，不逐帧偏移；W、H 取 8 的倍数，一遍有 (W/8)·(H/8) 个窗口。
 
