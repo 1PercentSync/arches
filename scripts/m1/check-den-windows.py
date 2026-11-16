@@ -2,8 +2,9 @@
 """Check the denoiser's output tokens.
 
 The framebuffer holds the output region, one float per pixel, as far as it fits. While the block stops after
-the key norm, every output token is its input token scaled by 1 / sqrt(sum of squares + 2^-13) and a gain per
-channel. The expected values come from regenerating the simulator's initial tokens and weights.
+the query/key projection, an output token is its input token scaled by 1 / sqrt(sum of squares + 2^-13) and a
+gain per channel, plus the 32 dot products of that with the projection's rows, repeated over the channels.
+The expected values come from regenerating the simulator's initial tokens and weights.
 
     check-den-windows.py arches-out.png run.log
 """
@@ -30,16 +31,20 @@ def initial_floats(n):
     return out
 
 grid = width * height * channels
-floats = initial_floats(REGIONS * grid + channels)
-tokens, gain = floats[:grid], floats[REGIONS * grid:] #region 0 is the first pass's input, the weights follow the tokens
+floats = initial_floats(REGIONS * grid + channels + 32 * channels)
+tokens, weights = floats[:grid], floats[REGIONS * grid:] #region 0 is the first pass's input, the weights follow the tokens
+gain = weights[:channels]
+projection = [weights[channels + j * channels:channels + (j + 1) * channels] for j in range(32)]
 checked = min(grid, len(pixels) // 4)
 got = struct.unpack(f"<{checked}f", pixels[:4 * checked])
 wrong = 0
 for t in range(0, checked, channels):
     token = tokens[t:t + channels]
     norm = 1.0 / math.sqrt(2.0**-13 + sum(v * v for v in token))
+    key = [token[c] * norm * gain[c] for c in range(channels)]
+    qk = [sum(a * b for a, b in zip(key, row)) for row in projection]
     for c in range(min(channels, checked - t)):
-        expected = token[c] * norm * gain[c]
+        expected = key[c] + qk[c % 32]
         wrong += not abs(got[t + c] - expected) <= 1e-5 + 1e-4 * abs(expected) #float32 arithmetic in another order
 
 written_past = sum(b != 0 for b in pixels[4 * checked:])

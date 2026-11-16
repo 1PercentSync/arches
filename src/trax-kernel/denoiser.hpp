@@ -30,8 +30,20 @@ inline static void den_load(float* dst, const float* src, uint32_t n)
 	}
 }
 
+//out[m][n] = dot product of row m of a and row n of b, rows of K floats
+inline static void den_dots(float* out, const float* a, uint32_t M, const float* b, uint32_t N, uint32_t K)
+{
+	for(uint32_t m = 0; m < M; ++m)
+		for(uint32_t n = 0; n < N; ++n)
+		{
+			float acc = 0.0f;
+			for(uint32_t k = 0; k < K; ++k) acc += a[m * K + k] * b[n * K + k];
+			out[m * N + n] = acc;
+		}
+}
+
 //The block on one window, reading the pass's input region and weight set.
-//Weight set, in reading order: the key norm's gain [C]
+//Weight set, in reading order: the key norm's gain [C], the query/key projection [32][C]
 inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_t window)
 {
 	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
@@ -55,12 +67,17 @@ inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_
 		for(uint32_t c = 0; c < C; ++c) key[c] *= scale * gain[c];
 	}
 
+	//Query/key projection of every key: C channels to 32
+	float projection[32 * C], qk[96 * 32];
+	den_load(projection, weights, 32 * C); weights += 32 * C;
+	den_dots(qk, keys, 96, projection, 32, C);
+
 	//The window's 64 tokens go to the pass's output region
 	float* out = args.den_tokens + ((pass + 1) % args.den_regions) * width * height * C;
 	for(uint32_t t = 0; t < 64; ++t)
 	{
 		float* token = out + ((y0 + t / 8) * width + x0 + t % 8) * C;
-		for(uint32_t c = 0; c < C; ++c) token[c] = keys[t * C + c];
+		for(uint32_t c = 0; c < C; ++c) token[c] = keys[t * C + c] + qk[t * 32 + c % 32]; //the projection stands in for the rest of the block
 	}
 }
 
