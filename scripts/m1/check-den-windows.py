@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Check the key tokens the denoiser read for every window.
+"""Check the denoiser's normalised key tokens for every window.
 
-While the rest of the block is a placeholder, pixel w holds as a float the sum over window w's 96 x C key floats
-of value * (position + 1). The keys are the window's 64 tokens row by row, then the 8 above, below, left and
-right, mirrored at the grid edge. The expected sums come from regenerating the simulator's initial tokens.
+While the rest of the block is a placeholder, pixel w holds as a float the sum over window w's 96 x C normalised
+key floats of value * (position + 1). The keys are the window's 64 tokens row by row, then the 8 above, below,
+left and right, mirrored at the grid edge; each is scaled by 1 / sqrt(sum of squares + 2^-13) and a gain per
+channel. The expected sums come from regenerating the simulator's initial tokens and weights.
 
     check-den-windows.py arches-out.png run.log
 """
-import re, struct, sys
+import math, re, struct, sys
 from PIL import Image
+
+REGIONS = 2 #token regions the simulator allocates
 
 im = Image.open(sys.argv[1]).convert("RGBA").transpose(Image.Transpose.FLIP_TOP_BOTTOM) #written bottom row first
 pixels = [bytes(p) for p in im.getdata()]
 log = open(sys.argv[2], errors="replace").read()
 width, height, channels = (int(re.search(rf"^den-{d}: (\d+)", log, re.M).group(1)) for d in ("width", "height", "channels"))
 
-def initial_tokens(n):
+def initial_floats(n):
     """The first n floats of generate_denoiser_buffers: rtm::RNG(0), each mapped to [-1, 1)"""
     state = 0x80000000
     for shift_left, shift_right in ((10, 6), (3, 11), (15, None)): #rtm::RNG::hash
@@ -30,7 +33,9 @@ def initial_tokens(n):
 def mirror(c, n):
     return min(abs(c), 2 * n - 2 - abs(c))
 
-tokens = initial_tokens(width * height * channels) #region 0, the first pass's input
+grid = width * height * channels
+floats = initial_floats(REGIONS * grid + channels)
+tokens, gain = floats[:grid], floats[REGIONS * grid:] #region 0 is the first pass's input, the weights follow the tokens
 windows, wrong = 0, 0
 for y0 in range(0, height, 8):
     for x0 in range(0, width, 8):
@@ -40,15 +45,17 @@ for y0 in range(0, height, 8):
         expected, scale = 0.0, 0.0
         for k, (x, y) in enumerate(keys):
             base = (mirror(y, height) * width + mirror(x, width)) * channels
+            key = tokens[base:base + channels]
+            norm = 1.0 / math.sqrt(2.0**-13 + sum(v * v for v in key))
             for c in range(channels):
-                term = tokens[base + c] * (k * channels + c + 1)
+                term = key[c] * norm * gain[c] * (k * channels + c + 1)
                 expected += term; scale += abs(term)
         got = struct.unpack("<f", pixels[windows])[0]
-        wrong += not abs(got - expected) <= 1e-5 * scale #float32 sums in another order
+        wrong += not abs(got - expected) <= 1e-5 * scale #float32 arithmetic in another order
         windows += 1
 
 written_past = sum(p != b"\0\0\0\0" for p in pixels[windows:])
-print(f"windows {windows}, wrong key sums {wrong}, pixels written past them {written_past}")
+print(f"windows {windows}, wrong sums {wrong}, pixels written past them {written_past}")
 ok = len(pixels) >= windows and wrong == 0 and written_past == 0
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

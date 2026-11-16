@@ -30,21 +30,37 @@ inline static void den_load(float* dst, const float* src, uint32_t n)
 	}
 }
 
-//The block on one window, reading the pass's input region
+//The block on one window, reading the pass's input region and weight set.
+//Weight set, in reading order: the key norm's gain [C]
 inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_t window)
 {
 	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
 	const float* in = args.den_tokens + (pass % args.den_regions) * width * height * C;
+	const float* weights = args.den_weights + pass * den_weight_count(C, args.den_heads);
 	const int32_t x0 = 8 * (window % (width / 8)), y0 = 8 * (window / (width / 8));
 
 	float keys[96 * C];
 	for(uint32_t k = 0; k < 96; ++k)
 		den_load(keys + k * C, in + den_key_token(k, x0, y0, width, height) * C, C);
 
-	float checksum = 0.0f; //placeholder for the rest of the block: a position-weighted sum of the key tokens
+	//RMS norm of every key, times a gain per channel
+	float gain[C];
+	den_load(gain, weights, C); weights += C;
+	for(uint32_t k = 0; k < 96; ++k)
+	{
+		float* key = keys + k * C;
+		float sum = 0x1p-13f;
+		for(uint32_t c = 0; c < C; ++c) sum += key[c] * key[c];
+		const float scale = 1.0f / __builtin_sqrtf(sum);
+		for(uint32_t c = 0; c < C; ++c) key[c] *= scale * gain[c];
+	}
+
+	float checksum = 0.0f; //placeholder for the rest of the block: a position-weighted sum of the normalised keys
 	for(uint32_t i = 0; i < 96 * C; ++i)
 		checksum += keys[i] * (float)(i + 1);
-	__builtin_memcpy(&args.framebuffer[window], &checksum, sizeof(checksum));
+	uint32_t bits;
+	__builtin_memcpy(&bits, &checksum, sizeof(bits));
+	args.framebuffer[window] = bits;
 }
 
 //Synthetic denoiser: one Swin block over every 8x8 token window, den_passes times, a barrier after each pass

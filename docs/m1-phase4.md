@@ -57,7 +57,7 @@
 - [x] 取工作项：`i = fchthrd()`，`i % 32 != 0` 的跳过，窗口编号是 `i / 32`（让窗口分散到各 TM，见规格）。实测 16 个窗口落在 16 个 TM 上，256 个窗口时 128 个 TM 各 2 个
 - [x] 窗口编号 → 96 个 key 的坐标（含一圈边框、图像边缘镜像）
 - [x] 从 token 区域读 96 个 key（每个 C 个 float）到栈上，一次 8 个 float（一个 sector）
-- [ ] RMS 归一化（rsqrt 用 `fsqrt` + `fdiv`）
+- [x] RMS 归一化（rsqrt 用 `fsqrt` + `fdiv`），增益是权重集最前面的 C 个 float
 - [ ] 把 64 个 token 写回 arena
 - [ ] 验证：原生和模拟的输出一致；load/store 次数等于 4.1 的预期
 
