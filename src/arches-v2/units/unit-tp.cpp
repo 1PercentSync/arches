@@ -228,6 +228,16 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		return false;
 	}
 
+    // Conservative scalar-workspace ordering. This is a functional backend,
+    // not the future matrix/scratch performance model. All stores drain before
+    // an uncached workspace load can observe a preceding result.
+    if(thread.instr_info.instr_type==ISA::RISCV::InstrType::LOAD && simulator->stores_in_flight.load()!=0 && !simulator->rr_scalar_uncached_ranges.empty()) {
+        ISA::RISCV::ExecutionItem item={thread.pc,&thread.int_regs,&thread.float_regs,_tm_index,_tp_index,thread_id};
+        auto req=thread.instr_info.generate_request(item,thread.instr);
+        if(Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr)){
+            phase=DecodePhase::DATA_HAZARD;stalling_instr_type=ISA::RISCV::InstrType::LOAD;return false;
+        }
+    }
 	//check for pipline hazards
 	if(_unit_table[(uint)thread.instr_info.instr_type])
 	{
@@ -398,6 +408,8 @@ void UnitTP::clock_fall()
                 if((req.type==MemoryRequest::Type::LOAD || req.type==MemoryRequest::Type::STORE) &&
                    Simulator::contains(simulator->denoiser_read_ranges,req.vaddr)) simulator->den_issued.store(true);
             }
+            if(req.type==MemoryRequest::Type::LOAD && Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr))
+                req.flags.omit_cache=0b1111;
 			_set_dependancies(thread_id);
 			if(req.type == MemoryRequest::Type::BARRIER)
 				thread.barrier_waiting = true;

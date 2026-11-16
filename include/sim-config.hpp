@@ -80,6 +80,13 @@ public:
 		set_param("pregen-bounce", 1);
 		set_param("bounces", 0);
         set_param("workload", "pt");
+        set_param("rr-width",64); set_param("rr-height",64); set_param("rr-seed",1);
+        set_param("rr-first-stage",0); set_param("rr-stage-count",11);
+        set_param("rr-window-limit",0); set_param("rr-frame-index",0); set_param("rr-reset-output",1); set_param("rr-numeric-probe",0);
+        set_param("rr-sim-tms",0); set_param("rr-sim-tps",0);
+        set_param("rr-weights",std::string()); set_param("rr-features",std::string()); set_param("rr-features-layout",std::string("pixel"));
+        set_param("rr-arena-input",std::string()); set_param("rr-surfaces-input",std::string());
+        set_param("rr-dump-dir",std::string()); set_param("rr-output",std::string());
         set_param("frames", 4);
         set_param("serial-buffers", 1);
         set_param("parallel-split", "tm");
@@ -110,9 +117,9 @@ public:
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
 
-        if(get_string("workload") != "pt" && get_string("workload") != "denoiser" && get_string("workload") != "serial" && get_string("workload") != "parallel")
+        if(get_string("workload") != "pt" && get_string("workload") != "denoiser" && get_string("workload") != "serial" && get_string("workload") != "parallel" && get_string("workload") != "rr-e-core")
         {
-            printf("Error: workload must be pt, denoiser, serial or parallel\n");
+            printf("Error: workload must be pt, denoiser, serial, parallel or rr-e-core\n");
             exit(1);
         }
 

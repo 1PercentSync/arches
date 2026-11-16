@@ -4,10 +4,14 @@
 #include "intersect.hpp"
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
+#if !defined(__riscv) || defined(TRAX_ENABLE_RR_E)
+#include "rr-e.hpp"
+#endif
 
 #ifndef __riscv
 #include "sim-config.hpp"
 #include "synthetic-denoiser-host.hpp"
+#include "rr-e-host.hpp"
 #endif
 
 inline static uint32_t encode_pixel(rtm::vec3 in)
@@ -260,6 +264,9 @@ int main()
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
     const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
+#ifdef TRAX_ENABLE_RR_E
+    if(args.workload == 4) {rr_e_kernel(args);return 0;}
+#endif
     if(args.workload == 1) denoiser_kernel(args);
     else if(args.workload == 2) serial_kernel(args);
     else if(args.workload == 3) parallel_kernel(args);
@@ -275,6 +282,21 @@ int main(int argc, char* argv[])
 	//simulator, so a native run and a simulated run are configured identically.
 	Arches::SimulationConfig sim_config;
 	sim_config.parse(argc, argv);
+
+
+    if(sim_config.get_string("workload")=="rr-e-core") {
+        try {
+            Arches::RREHost data(sim_config);
+            if(!sim_config.get_string("rr-dump-dir").empty())data.dump(sim_config.get_string("rr-dump-dir")+"/before");
+            data.run(sim_config.get_string("rr-dump-dir").empty()?std::string():sim_config.get_string("rr-dump-dir")+"/stages"); data.report(std::cout,data.args);
+            if(!sim_config.get_string("rr-output").empty()) {
+                std::ofstream out(sim_config.get_string("rr-output"));
+                if(!out) throw std::runtime_error("cannot open RR report"); data.report(out,data.args);
+            }
+            data.dump(sim_config.get_string("rr-dump-dir"));
+            return data.validate(data.args)?0:1;
+        } catch(const std::exception&e) {fprintf(stderr,"RR error: %s\n",e.what());return 1;}
+    }
 
     if(sim_config.get_string("workload") == "denoiser")
     {

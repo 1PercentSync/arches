@@ -5,16 +5,16 @@
 #   make release    -> release build
 #   make clean      -> remove the Linux CMake build trees
 #
-# Executables and runtime assets are staged by CMake into build/debug and
-# build/release. Extra CMake configure options can be passed via CMAKE_ARGS:
+# Executables and runtime assets are staged by CMake into ../arches-runtime/debug and
+# ../arches-runtime/release. Extra CMake configure options can be passed via CMAKE_ARGS:
 #
 #   make release CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=/path/to/vcpkg.cmake"
 #
 # Windows does not use this file: run `cmake --preset windows` once and pick
 # Debug/Release inside Visual Studio.
 
-BUILD_DIR_DEBUG   := build/linux-debug
-BUILD_DIR_RELEASE := build/linux-release
+BUILD_DIR_DEBUG   := ../arches-build/linux-debug
+BUILD_DIR_RELEASE := ../arches-build/linux-release
 JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 CMAKE_ARGS ?=
 

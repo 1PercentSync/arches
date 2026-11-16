@@ -50,3 +50,6 @@ target_link_libraries(trax
 )
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${TRAX_SOURCES} ${TRAX_HEADERS})
+
+# Keep the scalar RR reference rounding explicit.
+target_compile_options(trax PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off>)

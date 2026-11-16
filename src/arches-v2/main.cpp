@@ -7,6 +7,7 @@
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
 #include "synthetic-denoiser-host.hpp"
+#include "rr-e-host.hpp"
 
 namespace Arches {
 
@@ -181,6 +182,22 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 
 	TRaXKernelArgs args{};
     const auto workload=sim_config.get_string("workload");
+
+    if(workload=="rr-e-core") {
+        RREHost data(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
+        args.workload=4;args.frames=1;args.rr=data.args;
+        if(heap_address+data.storage_bytes+65536 >= (256ull<<20)) throw std::invalid_argument("RR buffers exceed simulator readback address window");
+        args.rr.weights=write_vector(drams,xbar,256,data.weights,heap_address);
+        args.rr.features=write_vector(drams,xbar,256,data.features,heap_address);
+        args.rr.arena=write_vector(drams,xbar,256,data.arena,heap_address);
+        args.rr.scratch=write_vector(drams,xbar,256,data.scratch,heap_address);
+        args.rr.surfaces=write_vector(drams,xbar,256,data.surfaces,heap_address);
+        args.rr.completed=write_vector(drams,xbar,256,data.completed,heap_address);
+        paddr_t address=TRAX_KERNEL_ARGS_ADDRESS;
+        write_array(drams,xbar,256,reinterpret_cast<const uint8_t*>(&args),sizeof(args),address);
+        return args;
+    }
+
     if(workload != "pt")
     {
         args.workload=workload=="parallel" ? 3 : workload=="serial" ? 2 : 1;
@@ -559,6 +576,11 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	std::vector<UnitL1Cache*> l1ds;
 	std::vector<std::vector<Units::UnitBase*>> unit_tables; unit_tables.reserve(num_tms);
 	std::vector<std::vector<Units::UnitSFU*>> sfu_lists; sfu_lists.reserve(num_tms);
+    if(sim_config.get_string("workload")=="rr-e-core"){
+        int tms=sim_config.get_int("rr-sim-tms"),tps=sim_config.get_int("rr-sim-tps");
+        if(tms<0||tms>int(num_tms)||tps<0||tps>int(num_tps)||(tps && tps%16))throw std::invalid_argument("RR debug topology requires tms within preset and tps a multiple of 16 within preset");
+        if(tms)num_tms=uint32_t(tms);if(tps)num_tps=uint32_t(tps);
+    }
 	std::vector<std::vector<Units::UnitMemoryBase*>> mem_lists; mem_lists.reserve(num_tms);
 
 	//construct memory partitions
@@ -713,7 +735,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
 	#if TRAX_USE_RT_CORE
-		if(kernel_args.workload != 1)
+		if(kernel_args.workload != 1 && kernel_args.workload != 4)
 		{
 		rtc_config.num_clients = num_tps;
 		rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
@@ -735,7 +757,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 		Units::UnitTP::Configuration tp_config;
 		tp_config.tm_index = tm_index;
-		tp_config.stack_size = stack_size;
+		tp_config.stack_size = kernel_args.workload==4 ? 4096 : stack_size;
 		tp_config.cheat_memory = vec_mem.data();
 		tp_config.unique_mems = &mem_lists.back();
 		tp_config.unique_sfus = &sfu_lists.back();
@@ -775,6 +797,28 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_dram_bandwidth = 32 * core_clock * num_partitions;
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
+
+    uint32_t rr_boundaries=0; uint64_t rr_maintenance=0;
+    if(kernel_args.workload==4) {
+        const auto&a=kernel_args.rr;
+        uint64_t scalar_values=0;
+        for(uint32_t i=a.first_stage;i<a.first_stage+a.stages;++i)
+            scalar_values=std::max(scalar_values,uint64_t(RRE::workspace(a.stage[i].channels,a.stage[i].next_channels))*RRE::windows(a,i));
+        simulator.rr_scalar_uncached_ranges.emplace_back((uint64_t)a.scratch,(uint64_t)a.scratch+4*scalar_values);
+        simulator.barrier_observer=[&](uint32_t generation)->cycles_t {
+            if(generation>(kernel_args.rr.numeric_probe?1u:2*kernel_args.rr.stages+(kernel_args.rr.reset_output && kernel_args.rr.first_stage+kernel_args.rr.stages==11 && !kernel_args.rr.window_limit)))throw std::runtime_error("unexpected RR stage boundary");
+            ++rr_boundaries;const auto&r=kernel_args.rr;uint64_t cost=0;
+            auto invalidate=[&](paddr_t begin,uint64_t bytes){
+                for(auto*cache:l1ds)cache->invalidate_range(begin,bytes);
+                for(paddr_t addr=begin;addr<begin+bytes;){uint64_t n=std::min<uint64_t>(begin+bytes-addr,partition_stride-addr%partition_stride);
+                    l2s[xbar.get_partition(addr)]->invalidate_range(xbar.strip_partition_bits(addr),n);addr+=n;}
+                cost+=(bytes+(begin%CACHE_SECTOR_SIZE)+CACHE_SECTOR_SIZE-1)/CACHE_SECTOR_SIZE;
+            };
+            invalidate((paddr_t)r.arena,70ull*r.padded_width*r.padded_height);
+            invalidate((paddr_t)r.surfaces,58ull*r.surface_stride);
+            rr_maintenance+=cost;return cost;
+        };
+    }
     //Observers run between joined hardware cycles, while every hardware thread is parked.
     //Host readback/reference work consumes wall time only; cache maintenance has modeled latency.
     bool serial_ok = true;
@@ -1131,6 +1175,22 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	}
 
     bool denoiser_ok = true;
+    if(kernel_args.workload==4) {
+        RREHost reference(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
+        auto actual=kernel_args.rr;
+        actual.arena=reinterpret_cast<uint8_t*>(vec_mem.data()+(uintptr_t)actual.arena);
+        actual.surfaces=reinterpret_cast<uint16_t*>(vec_mem.data()+(uintptr_t)actual.surfaces);
+        actual.completed=reinterpret_cast<uint32_t*>(vec_mem.data()+(uintptr_t)actual.completed);
+        reference.run();
+        bool exact=std::equal(reference.arena.begin(),reference.arena.end(),actual.arena);
+        if(!exact){unsigned shown=0;for(size_t i=0;i<reference.arena.size() && shown<8;++i)if(reference.arena[i]!=actual.arena[i]){std::cout<<"RR mismatch byte "<<i<<" expected="<<unsigned(reference.arena[i])<<" actual="<<unsigned(actual.arena[i])<<"\n";++shown;}}
+        denoiser_ok=exact && reference.validate(actual) && rr_boundaries==(actual.numeric_probe?1u:2*actual.stages+(actual.reset_output && actual.first_stage+actual.stages==11 && !actual.window_limit));
+        reference.report(std::cout,actual,frame_cycles,exact?"native-match":"native-mismatch");
+        std::cout<<"RR native token reference: "<<(exact?"PASS":"FAIL")<<"; boundaries="<<rr_boundaries<<"; maintenance="<<rr_maintenance<<"\n";
+        if(!sim_config.get_string("rr-output").empty()){
+            std::ofstream out(sim_config.get_string("rr-output"));if(!out)throw std::runtime_error("cannot write RR report");reference.report(out,actual,frame_cycles,exact?"native-match":"native-mismatch");
+        }
+    }
     if(kernel_args.workload == 1)
     {
         DenoiserHost reference(sim_config, num_tms * num_tps * num_threads, num_tps, num_threads);
@@ -1217,20 +1277,20 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else if(kernel_args.workload != 1) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(kernel_args.workload != 1 && kernel_args.workload != 4) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else if(kernel_args.workload != 1) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(kernel_args.workload != 1 && kernel_args.workload != 4) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 	printf("Simulation time: %.0f s\n", simulation_time);
 	printf("MSIPS: %.2f\n", simulator.current_cycle * tps.size() / simulation_time / 1'000'000.0);
 
-    if(kernel_args.workload != 1)
+    if(kernel_args.workload != 1 && kernel_args.workload != 4)
     {
         stbi_flip_vertically_on_write(true);
         stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, vec_mem.data() + (size_t)(((kernel_args.workload==3 || (kernel_args.workload==2 && kernel_args.serial_buffers==2)) && ((kernel_args.frames-1)&1)) ? kernel_args.framebuffer_other : kernel_args.framebuffer), 0);
@@ -1243,7 +1303,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& rtc : rtcs) delete rtc;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
-	if(!denoiser_ok) throw std::runtime_error("synthetic denoiser validation failed");
+	if(!denoiser_ok) throw std::runtime_error("workload validation failed");
 }}}
 
 int main(int argc, char* argv[])
@@ -1258,7 +1318,7 @@ int main(int argc, char* argv[])
     {
         if(sim_config.get_string("workload") != "pt" && sim_config.get_string("kernel-path") == Arches::get_default_kernel_path())
         {
-            auto path = std::filesystem::path(ARCHES_DEFAULT_KERNEL_PATH).parent_path() / (sim_config.get_string("workload") == "parallel" ? "parallel" : sim_config.get_string("workload") == "serial" ? "serial" : "denoiser");
+            auto path = std::filesystem::path(ARCHES_DEFAULT_KERNEL_PATH).parent_path() / (sim_config.get_string("workload") == "rr-e-core" ? "rr-e-core" : sim_config.get_string("workload") == "parallel" ? "parallel" : sim_config.get_string("workload") == "serial" ? "serial" : "denoiser");
             if(!std::filesystem::exists(path))
                 throw std::invalid_argument("build the requested src/trax-kernel/riscv ELF or pass --kernel-path");
             sim_config.set_param("kernel-path", path.generic_string());

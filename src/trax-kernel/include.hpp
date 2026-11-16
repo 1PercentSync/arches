@@ -2,6 +2,7 @@
 #include "stdafx.hpp"
 #include "synthetic-denoiser.hpp"
 #include "parallel-layout.hpp"
+#include "rr-e-model.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -54,4 +55,5 @@ struct TRaXKernelArgs
     uint32_t* framebuffer_other;
     ParallelLayout parallel;
     uint32_t serial_buffers; //Phase 7 matched ping-pong serial control; default 1 retains Phase 5
+    RRE::Args rr; //workload 4: scalar preset-E core, separate from the M1 synthetic baseline
 };

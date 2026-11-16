@@ -36,6 +36,7 @@ public:
     void service_barrier_observer();
     std::atomic_uint denoiser_stores_in_flight{0};
     std::vector<std::pair<uint64_t,uint64_t>> denoiser_write_ranges, denoiser_read_ranges;
+    std::vector<std::pair<uint64_t,uint64_t>> rr_scalar_uncached_ranges;
     bool parallel_enabled=false;
     uint64_t pt_framebuffer_address[2]{};
     uint32_t pt_framebuffer_pixels=0;

@@ -46,12 +46,13 @@ endif()
 set(ARCHES_DATASET_DIR "${PROJECT_SOURCE_DIR}/datasets" CACHE PATH "Path to Arches datasets")
 option(ARCHES_BUILD_LEGACY_KERNEL_TOOLS "Build standalone STRaTA and dual-streaming kernel tools" OFF)
 
-set(ARCHES_RUNTIME_DEBUG_DIR "${PROJECT_SOURCE_DIR}/build/debug")
-set(ARCHES_RUNTIME_RELEASE_DIR "${PROJECT_SOURCE_DIR}/build/release")
+set(ARCHES_RUNTIME_ROOT "${PROJECT_SOURCE_DIR}/../arches-runtime" CACHE PATH "Directory for generated executables and runtime assets")
+set(ARCHES_RUNTIME_DEBUG_DIR "${ARCHES_RUNTIME_ROOT}/debug")
+set(ARCHES_RUNTIME_RELEASE_DIR "${ARCHES_RUNTIME_ROOT}/release")
 set(ARCHES_RAMULATOR_CONFIG_DIR "${PROJECT_SOURCE_DIR}/src/arches-v2/units/ramulator/config-files")
 
 # Build the RISC-V kernel from src/trax-kernel before running the simulator.
-set(ARCHES_DEFAULT_KERNEL_PATH "${PROJECT_SOURCE_DIR}/src/trax-kernel/riscv/kernel")
+set(ARCHES_DEFAULT_KERNEL_PATH "${ARCHES_RUNTIME_ROOT}/kernels/trax/kernel")
 
 find_package(TBB CONFIG QUIET)
 find_package(yaml-cpp CONFIG QUIET)

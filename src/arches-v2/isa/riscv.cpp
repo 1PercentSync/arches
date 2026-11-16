@@ -443,14 +443,14 @@ InstructionInfo const isa_OP_32_0x00[8] = //r.funct3
 	}),
 	InstructionInfo(0b001, "sllw", InstrType::ILOGICAL, Encoding::R, RegFile::INT, EXEC_DECL
 	{
-		unit->int_regs->registers[instr.r.rd].u32 = unit->int_regs->registers[instr.r.rs1].u32 << (unit->int_regs->registers[instr.r.rs2].u8 & 0x1f);
+		unit->int_regs->registers[instr.r.rd].s64 = static_cast<int32_t>(unit->int_regs->registers[instr.r.rs1].u32 << (unit->int_regs->registers[instr.r.rs2].u8 & 0x1f));
 	}),
 	InstructionInfo(0b010, IMPL_NONE),
 	InstructionInfo(0b011, IMPL_NONE),
 	InstructionInfo(0b100, IMPL_NONE),
 	InstructionInfo(0b101, "srlw", InstrType::ILOGICAL, Encoding::R, RegFile::INT, EXEC_DECL
 	{
-		unit->int_regs->registers[instr.r.rd].u32 = unit->int_regs->registers[instr.r.rs1].u32 >> (unit->int_regs->registers[instr.r.rs2].u8 & 0x1f);
+		unit->int_regs->registers[instr.r.rd].s64 = static_cast<int32_t>(unit->int_regs->registers[instr.r.rs1].u32 >> (unit->int_regs->registers[instr.r.rs2].u8 & 0x1f));
 	}),
 	InstructionInfo(0b110, IMPL_NONE),
 	InstructionInfo(0b111, IMPL_NONE),
@@ -468,7 +468,7 @@ InstructionInfo const isa_OP_32_0x30[8] = //r.funct3
 	InstructionInfo(0b100, IMPL_NONE),
 	InstructionInfo(0b101, "sraw", InstrType::ILOGICAL, Encoding::R,  RegFile::INT, EXEC_DECL
 	{
-		unit->int_regs->registers[instr.r.rd].s32 = unit->int_regs->registers[instr.r.rs1].s32 >> (unit->int_regs->registers[instr.r.rs2].u8 & 0b1'1111);
+		unit->int_regs->registers[instr.r.rd].s64 = unit->int_regs->registers[instr.r.rs1].s32 >> (unit->int_regs->registers[instr.r.rs2].u8 & 0b1'1111);
 	}),
 	InstructionInfo(0b110, IMPL_NONE),
 	InstructionInfo(0b111, IMPL_NONE),
@@ -482,7 +482,7 @@ InstructionInfo const isa_OP_IMM_32[8] = //i.funct3
 	}),
 	InstructionInfo(0b001, "slliw", InstrType::ILOGICAL, Encoding::I, RegFile::INT, EXEC_DECL
 	{
-		unit->int_regs->registers[instr.i.rd].u32 = unit->int_regs->registers[instr.i.rs1].u32 << instr.i.shamt5;
+		unit->int_regs->registers[instr.i.rd].s64 = static_cast<int32_t>(unit->int_regs->registers[instr.i.rs1].u32 << instr.i.shamt5);
 	}),
 	InstructionInfo(0b010, IMPL_NONE),
 	InstructionInfo(0b011, IMPL_NONE),
@@ -496,11 +496,11 @@ InstructionInfo const isa_OP_IMM_32_SR[2] = //i.imm_11_5 >> 5
 {
 	InstructionInfo(0b00'0000'101, "srliw", InstrType::ILOGICAL, Encoding::I, RegFile::INT, EXEC_DECL
 	{
-		unit->int_regs->registers[instr.r.rd].u32 = unit->int_regs->registers[instr.i.rs1].u32 >> instr.i.shamt5;
+		unit->int_regs->registers[instr.r.rd].s64 = static_cast<int32_t>(unit->int_regs->registers[instr.i.rs1].u32 >> instr.i.shamt5);
 	}),
 	InstructionInfo(0b01'0000'101, "sraiw", InstrType::ILOGICAL, Encoding::I, RegFile::INT, EXEC_DECL
 	{
-			unit->int_regs->registers[instr.r.rd].s32 = unit->int_regs->registers[instr.i.rs1].s32 >> instr.i.shamt5;
+			unit->int_regs->registers[instr.r.rd].s64 = unit->int_regs->registers[instr.i.rs1].s32 >> instr.i.shamt5;
 	}),
 };
 
@@ -785,11 +785,11 @@ InstructionInfo const isa_OP_0x60_FP[4] = //r.rs2
 {
 	InstructionInfo(0b0'0000, "fcvt.w.s", InstrType::CONVERT, Encoding::R, RegFile::INT, RegFile::FLOAT, EXEC_DECL 
 	{
-		unit->int_regs->registers[instr.r.rd].s32 = static_cast<int32_t>(unit->float_regs->registers[instr.r.rs1].f32);
+		unit->int_regs->registers[instr.r.rd].s64 = static_cast<int32_t>(unit->float_regs->registers[instr.r.rs1].f32);
 	}),
 	InstructionInfo(0b0'0001, "fcvt.wu.s", InstrType::CONVERT, Encoding::R, RegFile::INT, RegFile::FLOAT, EXEC_DECL 
 	{
-		unit->int_regs->registers[instr.r.rd].u32 = static_cast<uint32_t>(unit->float_regs->registers[instr.r.rs1].f32);
+		unit->int_regs->registers[instr.r.rd].s64 = static_cast<int32_t>(static_cast<uint32_t>(unit->float_regs->registers[instr.r.rs1].f32));
 	}),
 	InstructionInfo(0b0'0010, "fcvt.l.s", InstrType::CONVERT, Encoding::R, RegFile::INT, RegFile::FLOAT, EXEC_DECL 
 	{
