@@ -9,7 +9,6 @@
 ## 决定
 
 - **工作区**：加大线程栈（denoiser 跑低 occupancy，比如 4 线程/TP，栈 64–256 KB）。栈访存不产生缓存流量，测的是层间激活和权重的缓存行为，不是窗口内 scratch 争用。M2 的 scratch 单元再补后者。
-- **DRAM partition**：缩到 64–128 MB/partition（不影响结果，省主机内存）。
 - **barrier 缓存作废**：给 barrier 加 L1 invalidate，让多遍之间的 ping-pong 缓冲正确。做不动退回每遍新缓冲。
 - **规模**：直接用 C=32（降 C 省不了多少计算量），先跑 32×32 网格测速率，再决定网格放多大。
 - **参数化**：C、网格大小、层数等全部从命令行传入，一次编译多种配置。
@@ -29,7 +28,6 @@
 - [x] `TRaXKernelArgs` 加 token 区域指针、权重指针、block 配置（C、头数、网格宽高、遍数、区域数）；MLP 分支数不设字段，kernel 里用 C/8
 - [x] 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-passes`，定义在 `include/sim-config.hpp`，模拟器和原生程序共用）；头数按 C 查表填（32/64 → 2，96/128 → 4，160 → 8）；区域数固定填 2
 - [x] `initilize_buffers` 分配 token 区域和权重缓冲（每一遍一套权重），填随机 float
-- [ ] 缩 DRAM partition（`dram_config.size`）
 - [ ] 写一个最小测试 kernel：从 arena 和权重各读一个值写进 framebuffer，原生和模拟一致
 - [ ] 验证：测试 kernel 通过
 
