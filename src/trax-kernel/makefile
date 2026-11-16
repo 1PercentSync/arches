@@ -35,5 +35,9 @@ riscv/thrdid-test: main.cpp $(HEADERS)
 riscv/barrier-test: main.cpp $(HEADERS)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include ./main.cpp -o $@
 
+# Test kernel for the denoiser arguments (not part of `all`, not checked in).
+riscv/den-args-test: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_DEN_ARGS=1 -I ../../include ./main.cpp -o $@
+
 clean:
 	rm -f riscv/*

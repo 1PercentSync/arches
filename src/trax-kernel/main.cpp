@@ -197,6 +197,24 @@ inline static void barrier_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_DEN_ARGS
+//Built by `make riscv/den-args-test`: one pixel per value, the denoiser configuration, then its tokens, then its weights
+inline static void den_args_test(const TRaXKernelArgs& args)
+{
+	const uint32_t config[6] = {args.den_width, args.den_height, args.den_channels, args.den_heads, args.den_passes, args.den_regions};
+	const uint32_t num_tokens = args.den_regions * args.den_height * args.den_width * args.den_channels;
+	const uint32_t num_weights = args.den_passes * den_weight_count(args.den_channels, args.den_heads);
+	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	{
+		uint32_t i = index, value = 0;
+		if(i < 6) value = config[i];
+		else if((i -= 6) < num_tokens) value = ((const uint32_t*)args.den_tokens)[i];
+		else if((i -= num_tokens) < num_weights) value = ((const uint32_t*)args.den_weights)[i];
+		args.framebuffer[index] = value;
+	}
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
@@ -204,6 +222,8 @@ int main()
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_DEN_ARGS
+	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif
@@ -361,6 +381,8 @@ int main(int argc, char* argv[])
 	set_native_barrier_threads(thread_count);
 #if TRAX_KERNEL_TEST_BARRIER
 	auto entry = barrier_test;
+#elif TRAX_KERNEL_TEST_DEN_ARGS
+	auto entry = den_args_test;
 #else
 	auto entry = kernel;
 #endif
