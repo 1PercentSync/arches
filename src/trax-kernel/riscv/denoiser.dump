@@ -6,41 +6,41 @@ EXEC_P, HAS_SYMS, D_PAGED
 start address 0x00000000000100e8
 
 Program Header:
-0x70000003 off    0x0000000000001c70 vaddr 0x0000000000000000 paddr 0x0000000000000000 align 2**0
+0x70000003 off    0x0000000000001df8 vaddr 0x0000000000000000 paddr 0x0000000000000000 align 2**0
          filesz 0x0000000000000050 memsz 0x0000000000000000 flags r--
     LOAD off    0x0000000000000000 vaddr 0x0000000000010000 paddr 0x0000000000010000 align 2**12
-         filesz 0x0000000000001c58 memsz 0x0000000000001c58 flags r-x
+         filesz 0x0000000000001de0 memsz 0x0000000000001de0 flags r-x
    STACK off    0x0000000000000000 vaddr 0x0000000000000000 paddr 0x0000000000000000 align 2**4
          filesz 0x0000000000000000 memsz 0x0000000000000000 flags rw-
 
 Sections:
 Idx Name          Size      VMA               LMA               File off  Algn
-  0 .text         00000ab8  00000000000100e8  00000000000100e8  000000e8  2**2
+  0 .text         00000c40  00000000000100e8  00000000000100e8  000000e8  2**2
                   CONTENTS, ALLOC, LOAD, READONLY, CODE
-  1 .eh_frame     000000b0  0000000000010ba0  0000000000010ba0  00000ba0  2**3
+  1 .eh_frame     000000b0  0000000000010d28  0000000000010d28  00000d28  2**3
                   CONTENTS, ALLOC, LOAD, READONLY, DATA
-  2 .sdata        00000008  0000000000011c50  0000000000011c50  00001c50  2**2
+  2 .sdata        00000008  0000000000011dd8  0000000000011dd8  00001dd8  2**2
                   CONTENTS, ALLOC, LOAD, READONLY, DATA
-  3 .comment      00000018  0000000000000000  0000000000000000  00001c58  2**0
+  3 .comment      00000018  0000000000000000  0000000000000000  00001de0  2**0
                   CONTENTS, READONLY
-  4 .riscv.attributes 00000050  0000000000000000  0000000000000000  00001c70  2**0
+  4 .riscv.attributes 00000050  0000000000000000  0000000000000000  00001df8  2**0
                   CONTENTS, READONLY
 SYMBOL TABLE:
 00000000000100e8 l    d  .text	0000000000000000 .text
-0000000000010ba0 l    d  .eh_frame	0000000000000000 .eh_frame
-0000000000011c50 l    d  .sdata	0000000000000000 .sdata
+0000000000010d28 l    d  .eh_frame	0000000000000000 .eh_frame
+0000000000011dd8 l    d  .sdata	0000000000000000 .sdata
 0000000000000000 l    d  .comment	0000000000000000 .comment
 0000000000000000 l    d  .riscv.attributes	0000000000000000 .riscv.attributes
 0000000000000000 l    df *ABS*	0000000000000000 main.cpp
-0000000000010208 l     F .text	0000000000000998 _ZL10den_windowRK14TRaXKernelArgsjj.constprop.0
-0000000000012450 g       *ABS*	0000000000000000 __global_pointer$
-0000000000011c50 g       .sdata	0000000000000000 __SDATA_BEGIN__
-0000000000011c58 g       .sdata	0000000000000000 __BSS_END__
-0000000000011c58 g       .sdata	0000000000000000 __bss_start
+0000000000010208 l     F .text	0000000000000b20 _ZL10den_windowRK14TRaXKernelArgsjj.constprop.0
+00000000000125d8 g       *ABS*	0000000000000000 __global_pointer$
+0000000000011dd8 g       .sdata	0000000000000000 __SDATA_BEGIN__
+0000000000011de0 g       .sdata	0000000000000000 __BSS_END__
+0000000000011de0 g       .sdata	0000000000000000 __bss_start
 00000000000100e8 g     F .text	0000000000000120 main
-0000000000011c50 g       .sdata	0000000000000000 __DATA_BEGIN__
-0000000000011c58 g       .sdata	0000000000000000 _edata
-0000000000011c58 g       .sdata	0000000000000000 _end
+0000000000011dd8 g       .sdata	0000000000000000 __DATA_BEGIN__
+0000000000011de0 g       .sdata	0000000000000000 _edata
+0000000000011de0 g       .sdata	0000000000000000 _end
 
 
 
@@ -121,617 +121,715 @@ Disassembly of section .text:
    10204:	fd5ff06f          	j	101d8 <main+0xf0>
 
 0000000000010208 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0>:
-   10208:	f4010113          	addi	sp,sp,-192
-   1020c:	0a813823          	sd	s0,176(sp)
-   10210:	0a913423          	sd	s1,168(sp)
-   10214:	0b213023          	sd	s2,160(sp)
-   10218:	09313c23          	sd	s3,152(sp)
-   1021c:	09413823          	sd	s4,144(sp)
-   10220:	09513423          	sd	s5,136(sp)
-   10224:	09613023          	sd	s6,128(sp)
-   10228:	07713c23          	sd	s7,120(sp)
-   1022c:	07813823          	sd	s8,112(sp)
-   10230:	07913423          	sd	s9,104(sp)
-   10234:	07a13023          	sd	s10,96(sp)
-   10238:	05b13c23          	sd	s11,88(sp)
-   1023c:	0a113c23          	sd	ra,184(sp)
-   10240:	0c010413          	addi	s0,sp,192
-   10244:	ffffd2b7          	lui	t0,0xffffd
+   10208:	f3010113          	addi	sp,sp,-208
+   1020c:	0c813023          	sd	s0,192(sp)
+   10210:	0a913c23          	sd	s1,184(sp)
+   10214:	0b213823          	sd	s2,176(sp)
+   10218:	0b313423          	sd	s3,168(sp)
+   1021c:	0b413023          	sd	s4,160(sp)
+   10220:	09513c23          	sd	s5,152(sp)
+   10224:	09613823          	sd	s6,144(sp)
+   10228:	09713423          	sd	s7,136(sp)
+   1022c:	09813023          	sd	s8,128(sp)
+   10230:	07913c23          	sd	s9,120(sp)
+   10234:	07a13823          	sd	s10,112(sp)
+   10238:	07b13423          	sd	s11,104(sp)
+   1023c:	0c113423          	sd	ra,200(sp)
+   10240:	0d010413          	addi	s0,sp,208
+   10244:	ffffa2b7          	lui	t0,0xffffa
    10248:	00510133          	add	sp,sp,t0
-   1024c:	1d802703          	lw	a4,472(zero) # 1d8 <main-0xff10>
-   10250:	00050793          	mv	a5,a0
-   10254:	1c402e83          	lw	t4,452(zero) # 1c4 <main-0xff24>
-   10258:	02e5753b          	remuw	a0,a0,a4
-   1025c:	1cc02883          	lw	a7,460(zero) # 1cc <main-0xff1c>
-   10260:	003eda1b          	srliw	s4,t4,0x3
-   10264:	000023b7          	lui	t2,0x2
-   10268:	0018969b          	slliw	a3,a7,0x1
-   1026c:	011686bb          	addw	a3,a3,a7
-   10270:	0056969b          	slliw	a3,a3,0x5
-   10274:	8003839b          	addiw	t2,t2,-2048 # 1800 <main-0xe8e8>
-   10278:	1d002483          	lw	s1,464(zero) # 1d0 <main-0xff18>
-   1027c:	00d383bb          	addw	t2,t2,a3
-   10280:	02069693          	slli	a3,a3,0x20
-   10284:	0068929b          	slliw	t0,a7,0x6
-   10288:	0206d693          	srli	a3,a3,0x20
-   1028c:	0202881b          	addiw	a6,t0,32 # ffffffffffffd020 <__global_pointer$+0xfffffffffffeabd0>
-   10290:	0038d99b          	srliw	s3,a7,0x3
-   10294:	00269693          	slli	a3,a3,0x2
-   10298:	40d10133          	sub	sp,sp,a3
-   1029c:	1c802a83          	lw	s5,456(zero) # 1c8 <main-0xff20>
-   102a0:	0028961b          	slliw	a2,a7,0x2
-   102a4:	1e803f83          	ld	t6,488(zero) # 1e8 <main-0xff00>
-   102a8:	ffea8b1b          	addiw	s6,s5,-2
-   102ac:	ffffddb7          	lui	s11,0xffffd
-   102b0:	1e003f03          	ld	t5,480(zero) # 1e0 <main-0xff08>
-   102b4:	00010313          	mv	t1,sp
-   102b8:	ffee8c9b          	addiw	s9,t4,-2
-   102bc:	00000b93          	li	s7,0
-   102c0:	00000e13          	li	t3,0
-   102c4:	04000c13          	li	s8,64
-   102c8:	0345f93b          	remuw	s2,a1,s4
-   102cc:	0345d5bb          	divuw	a1,a1,s4
-   102d0:	0039191b          	slliw	s2,s2,0x3
-   102d4:	03d88d3b          	mulw	s10,a7,t4
-   102d8:	00359a1b          	slliw	s4,a1,0x3
-   102dc:	f58d8593          	addi	a1,s11,-168 # ffffffffffffcf58 <__global_pointer$+0xfffffffffffeab08>
-   102e0:	008585b3          	add	a1,a1,s0
-   102e4:	033806bb          	mulw	a3,a6,s3
-   102e8:	0089081b          	addiw	a6,s2,8
-   102ec:	027484bb          	mulw	s1,s1,t2
-   102f0:	035d03bb          	mulw	t2,s10,s5
-   102f4:	009686bb          	addw	a3,a3,s1
-   102f8:	00d606bb          	addw	a3,a2,a3
-   102fc:	fffa0d1b          	addiw	s10,s4,-1
-   10300:	02f686bb          	mulw	a3,a3,a5
-   10304:	0075b023          	sd	t2,0(a1)
-   10308:	fff9059b          	addiw	a1,s2,-1
-   1030c:	0275053b          	mulw	a0,a0,t2
-   10310:	02069693          	slli	a3,a3,0x20
-   10314:	01e6d693          	srli	a3,a3,0x1e
-   10318:	00df8fb3          	add	t6,t6,a3
-   1031c:	f88d8693          	addi	a3,s11,-120
-   10320:	008686b3          	add	a3,a3,s0
-   10324:	01d6b023          	sd	t4,0(a3)
-   10328:	f80d8693          	addi	a3,s11,-128
-   1032c:	008686b3          	add	a3,a3,s0
-   10330:	0156b023          	sd	s5,0(a3)
-   10334:	03db0b3b          	mulw	s6,s6,t4
-   10338:	02051993          	slli	s3,a0,0x20
-   1033c:	0209d993          	srli	s3,s3,0x20
-   10340:	00070393          	mv	t2,a4
-   10344:	000f8d93          	mv	s11,t6
-   10348:	020b9693          	slli	a3,s7,0x20
-   1034c:	01e6d613          	srli	a2,a3,0x1e
-   10350:	ffffd6b7          	lui	a3,0xffffd
-   10354:	f8868693          	addi	a3,a3,-120 # ffffffffffffcf88 <__global_pointer$+0xfffffffffffeab38>
-   10358:	008686b3          	add	a3,a3,s0
-   1035c:	0006b683          	ld	a3,0(a3)
-   10360:	007e7713          	andi	a4,t3,7
-   10364:	0127073b          	addw	a4,a4,s2
-   10368:	00c30633          	add	a2,t1,a2
-   1036c:	00d74463          	blt	a4,a3,10374 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x16c>
-   10370:	000c8713          	mv	a4,s9
-   10374:	ffffdfb7          	lui	t6,0xffffd
-   10378:	008f8eb3          	add	t4,t6,s0
-   1037c:	f80ebe83          	ld	t4,-128(t4)
-   10380:	403e569b          	sraiw	a3,t3,0x3
-   10384:	014686bb          	addw	a3,a3,s4
-   10388:	000b0513          	mv	a0,s6
-   1038c:	01d6d863          	bge	a3,t4,1039c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x194>
-   10390:	008f8533          	add	a0,t6,s0
-   10394:	f8853503          	ld	a0,-120(a0)
-   10398:	02d5053b          	mulw	a0,a0,a3
-   1039c:	00a706bb          	addw	a3,a4,a0
-   103a0:	00000713          	li	a4,0
-   103a4:	031686bb          	mulw	a3,a3,a7
-   103a8:	02069693          	slli	a3,a3,0x20
-   103ac:	0206d693          	srli	a3,a3,0x20
-   103b0:	013686b3          	add	a3,a3,s3
-   103b4:	00269693          	slli	a3,a3,0x2
-   103b8:	00df06b3          	add	a3,t5,a3
-   103bc:	0e088463          	beqz	a7,104a4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x29c>
-   103c0:	02071513          	slli	a0,a4,0x20
-   103c4:	00170f9b          	addiw	t6,a4,1
-   103c8:	01e55493          	srli	s1,a0,0x1e
-   103cc:	020f9e93          	slli	t4,t6,0x20
-   103d0:	00968533          	add	a0,a3,s1
-   103d4:	01eedf93          	srli	t6,t4,0x1e
-   103d8:	00270e9b          	addiw	t4,a4,2
-   103dc:	00052787          	flw	fa5,0(a0)
-   103e0:	020e9513          	slli	a0,t4,0x20
-   103e4:	01e55e93          	srli	t4,a0,0x1e
-   103e8:	01f68533          	add	a0,a3,t6
-   103ec:	00052707          	flw	fa4,0(a0)
-   103f0:	0037051b          	addiw	a0,a4,3
-   103f4:	02051a93          	slli	s5,a0,0x20
-   103f8:	009604b3          	add	s1,a2,s1
-   103fc:	00f4a027          	fsw	fa5,0(s1)
-   10400:	01ead513          	srli	a0,s5,0x1e
-   10404:	01d684b3          	add	s1,a3,t4
-   10408:	01f60fb3          	add	t6,a2,t6
-   1040c:	00efa027          	fsw	fa4,0(t6) # ffffffffffffd000 <__global_pointer$+0xfffffffffffeabb0>
-   10410:	0004a787          	flw	fa5,0(s1)
-   10414:	00a68fb3          	add	t6,a3,a0
-   10418:	0047049b          	addiw	s1,a4,4
-   1041c:	000fa707          	flw	fa4,0(t6)
-   10420:	02049a93          	slli	s5,s1,0x20
-   10424:	00570f9b          	addiw	t6,a4,5
-   10428:	01ead493          	srli	s1,s5,0x1e
-   1042c:	01d60eb3          	add	t4,a2,t4
-   10430:	020f9a93          	slli	s5,t6,0x20
-   10434:	00fea027          	fsw	fa5,0(t4)
-   10438:	01eadf93          	srli	t6,s5,0x1e
-   1043c:	00968eb3          	add	t4,a3,s1
-   10440:	00a60533          	add	a0,a2,a0
-   10444:	00e52027          	fsw	fa4,0(a0)
-   10448:	000ea787          	flw	fa5,0(t4)
-   1044c:	01f68533          	add	a0,a3,t6
-   10450:	00670e9b          	addiw	t4,a4,6
-   10454:	00052687          	flw	fa3,0(a0)
-   10458:	020e9a93          	slli	s5,t4,0x20
-   1045c:	0077051b          	addiw	a0,a4,7
-   10460:	01eade93          	srli	t4,s5,0x1e
-   10464:	009604b3          	add	s1,a2,s1
-   10468:	02051a93          	slli	s5,a0,0x20
-   1046c:	00f4a027          	fsw	fa5,0(s1)
-   10470:	01ead513          	srli	a0,s5,0x1e
-   10474:	01d684b3          	add	s1,a3,t4
-   10478:	0004a707          	flw	fa4,0(s1)
-   1047c:	00a684b3          	add	s1,a3,a0
-   10480:	0004a787          	flw	fa5,0(s1)
-   10484:	01f60fb3          	add	t6,a2,t6
-   10488:	00dfa027          	fsw	fa3,0(t6)
-   1048c:	01d60eb3          	add	t4,a2,t4
-   10490:	00eea027          	fsw	fa4,0(t4)
-   10494:	00a60533          	add	a0,a2,a0
-   10498:	0087071b          	addiw	a4,a4,8
-   1049c:	00f52027          	fsw	fa5,0(a0)
-   104a0:	f31760e3          	bltu	a4,a7,103c0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x1b8>
-   104a4:	001e0e1b          	addiw	t3,t3,1
-   104a8:	01788bbb          	addw	s7,a7,s7
-   104ac:	e98e1ee3          	bne	t3,s8,10348 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x140>
-   104b0:	ffffd6b7          	lui	a3,0xffffd
-   104b4:	f8868713          	addi	a4,a3,-120 # ffffffffffffcf88 <__global_pointer$+0xfffffffffffeab38>
-   104b8:	00870733          	add	a4,a4,s0
-   104bc:	ffffd637          	lui	a2,0xffffd
-   104c0:	00073e83          	ld	t4,0(a4)
-   104c4:	f4060613          	addi	a2,a2,-192 # ffffffffffffcf40 <__global_pointer$+0xfffffffffffeaaf0>
-   104c8:	f8068713          	addi	a4,a3,-128
-   104cc:	00860633          	add	a2,a2,s0
-   104d0:	fb0a069b          	addiw	a3,s4,-80
-   104d4:	ffffdbb7          	lui	s7,0xffffd
-   104d8:	00d63023          	sd	a3,0(a2)
-   104dc:	f60b8693          	addi	a3,s7,-160 # ffffffffffffcf60 <__global_pointer$+0xfffffffffffeab10>
-   104e0:	ffee861b          	addiw	a2,t4,-2
-   104e4:	00870733          	add	a4,a4,s0
-   104e8:	008686b3          	add	a3,a3,s0
-   104ec:	00073a83          	ld	s5,0(a4)
-   104f0:	00c6b023          	sd	a2,0(a3)
-   104f4:	ffffd637          	lui	a2,0xffffd
-   104f8:	f7060e93          	addi	t4,a2,-144 # ffffffffffffcf70 <__global_pointer$+0xfffffffffffeab20>
-   104fc:	008e8eb3          	add	t4,t4,s0
-   10500:	015eb023          	sd	s5,0(t4)
-   10504:	f8060e93          	addi	t4,a2,-128
-   10508:	008e8eb3          	add	t4,t4,s0
-   1050c:	01eeb023          	sd	t5,0(t4)
-   10510:	f5060e93          	addi	t4,a2,-176
-   10514:	00038713          	mv	a4,t2
+   1024c:	1c402e83          	lw	t4,452(zero) # 1c4 <main-0xff24>
+   10250:	00058613          	mv	a2,a1
+   10254:	1d802703          	lw	a4,472(zero) # 1d8 <main-0xff10>
+   10258:	003ed49b          	srliw	s1,t4,0x3
+   1025c:	0296793b          	remuw	s2,a2,s1
+   10260:	1cc02883          	lw	a7,460(zero) # 1cc <main-0xff1c>
+   10264:	ffffadb7          	lui	s11,0xffffa
+   10268:	f58d8793          	addi	a5,s11,-168 # ffffffffffff9f58 <__global_pointer$+0xfffffffffffe7980>
+   1026c:	008787b3          	add	a5,a5,s0
+   10270:	00e7b023          	sd	a4,0(a5)
+   10274:	00050793          	mv	a5,a0
+   10278:	1d002803          	lw	a6,464(zero) # 1d0 <main-0xff18>
+   1027c:	1c802a83          	lw	s5,456(zero) # 1c8 <main-0xff20>
+   10280:	1e803f83          	ld	t6,488(zero) # 1e8 <main-0xff00>
+   10284:	1e003f03          	ld	t5,480(zero) # 1e0 <main-0xff08>
+   10288:	0068929b          	slliw	t0,a7,0x6
+   1028c:	0202859b          	addiw	a1,t0,32 # ffffffffffffa020 <__global_pointer$+0xfffffffffffe7a48>
+   10290:	0038d39b          	srliw	t2,a7,0x3
+   10294:	0028969b          	slliw	a3,a7,0x2
+   10298:	ffea8b1b          	addiw	s6,s5,-2
+   1029c:	ffee8c9b          	addiw	s9,t4,-2
+   102a0:	00000b93          	li	s7,0
+   102a4:	04000c13          	li	s8,64
+   102a8:	0296563b          	divuw	a2,a2,s1
+   102ac:	0039191b          	slliw	s2,s2,0x3
+   102b0:	02e579bb          	remuw	s3,a0,a4
+   102b4:	0018971b          	slliw	a4,a7,0x1
+   102b8:	00002537          	lui	a0,0x2
+   102bc:	0117073b          	addw	a4,a4,a7
+   102c0:	0057171b          	slliw	a4,a4,0x5
+   102c4:	8005051b          	addiw	a0,a0,-2048 # 1800 <main-0xe8e8>
+   102c8:	00e5053b          	addw	a0,a0,a4
+   102cc:	02071713          	slli	a4,a4,0x20
+   102d0:	02075713          	srli	a4,a4,0x20
+   102d4:	00271313          	slli	t1,a4,0x2
+   102d8:	40610133          	sub	sp,sp,t1
+   102dc:	00030713          	mv	a4,t1
+   102e0:	f50d8313          	addi	t1,s11,-176
+   102e4:	00830333          	add	t1,t1,s0
+   102e8:	00e33023          	sd	a4,0(t1)
+   102ec:	00361a1b          	slliw	s4,a2,0x3
+   102f0:	00010e13          	mv	t3,sp
+   102f4:	00000313          	li	t1,0
+   102f8:	fffa0d1b          	addiw	s10,s4,-1
+   102fc:	03d8873b          	mulw	a4,a7,t4
+   10300:	02a8053b          	mulw	a0,a6,a0
+   10304:	0089081b          	addiw	a6,s2,8
+   10308:	0275863b          	mulw	a2,a1,t2
+   1030c:	fff9059b          	addiw	a1,s2,-1
+   10310:	0357073b          	mulw	a4,a4,s5
+   10314:	00a6063b          	addw	a2,a2,a0
+   10318:	00c686bb          	addw	a3,a3,a2
+   1031c:	02f686bb          	mulw	a3,a3,a5
+   10320:	02e989bb          	mulw	s3,s3,a4
+   10324:	02069693          	slli	a3,a3,0x20
+   10328:	01e6d693          	srli	a3,a3,0x1e
+   1032c:	00df8fb3          	add	t6,t6,a3
+   10330:	f88d8693          	addi	a3,s11,-120
+   10334:	008686b3          	add	a3,a3,s0
+   10338:	01d6b023          	sd	t4,0(a3)
+   1033c:	f80d8693          	addi	a3,s11,-128
+   10340:	008686b3          	add	a3,a3,s0
+   10344:	0156b023          	sd	s5,0(a3)
+   10348:	03db0b3b          	mulw	s6,s6,t4
+   1034c:	02099993          	slli	s3,s3,0x20
+   10350:	0209d993          	srli	s3,s3,0x20
+   10354:	000f8493          	mv	s1,t6
+   10358:	00028d93          	mv	s11,t0
+   1035c:	020b9613          	slli	a2,s7,0x20
+   10360:	01e65513          	srli	a0,a2,0x1e
+   10364:	ffffa637          	lui	a2,0xffffa
+   10368:	f8860613          	addi	a2,a2,-120 # ffffffffffff9f88 <__global_pointer$+0xfffffffffffe79b0>
+   1036c:	00860633          	add	a2,a2,s0
+   10370:	00063603          	ld	a2,0(a2)
+   10374:	00737693          	andi	a3,t1,7
+   10378:	012686bb          	addw	a3,a3,s2
+   1037c:	00ae0533          	add	a0,t3,a0
+   10380:	00c6c463          	blt	a3,a2,10388 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x180>
+   10384:	000c8693          	mv	a3,s9
+   10388:	ffffa2b7          	lui	t0,0xffffa
+   1038c:	00828eb3          	add	t4,t0,s0
+   10390:	f80ebe83          	ld	t4,-128(t4)
+   10394:	4033561b          	sraiw	a2,t1,0x3
+   10398:	0146063b          	addw	a2,a2,s4
+   1039c:	000b0f93          	mv	t6,s6
+   103a0:	01d65863          	bge	a2,t4,103b0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x1a8>
+   103a4:	00828eb3          	add	t4,t0,s0
+   103a8:	f88ebe83          	ld	t4,-120(t4)
+   103ac:	02ce8fbb          	mulw	t6,t4,a2
+   103b0:	01f6863b          	addw	a2,a3,t6
+   103b4:	00000693          	li	a3,0
+   103b8:	0316063b          	mulw	a2,a2,a7
+   103bc:	02061613          	slli	a2,a2,0x20
+   103c0:	02065613          	srli	a2,a2,0x20
+   103c4:	01360633          	add	a2,a2,s3
+   103c8:	00261613          	slli	a2,a2,0x2
+   103cc:	00cf0633          	add	a2,t5,a2
+   103d0:	0e088463          	beqz	a7,104b8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x2b0>
+   103d4:	02069e93          	slli	t4,a3,0x20
+   103d8:	0016829b          	addiw	t0,a3,1
+   103dc:	01eed393          	srli	t2,t4,0x1e
+   103e0:	02029f93          	slli	t6,t0,0x20
+   103e4:	00760eb3          	add	t4,a2,t2
+   103e8:	01efd293          	srli	t0,t6,0x1e
+   103ec:	00268f9b          	addiw	t6,a3,2
+   103f0:	000ea707          	flw	fa4,0(t4)
+   103f4:	020f9e93          	slli	t4,t6,0x20
+   103f8:	01eedf93          	srli	t6,t4,0x1e
+   103fc:	00560eb3          	add	t4,a2,t0
+   10400:	000ea787          	flw	fa5,0(t4)
+   10404:	00368e9b          	addiw	t4,a3,3
+   10408:	020e9a93          	slli	s5,t4,0x20
+   1040c:	007503b3          	add	t2,a0,t2
+   10410:	00e3a027          	fsw	fa4,0(t2)
+   10414:	01eade93          	srli	t4,s5,0x1e
+   10418:	01f603b3          	add	t2,a2,t6
+   1041c:	005502b3          	add	t0,a0,t0
+   10420:	00f2a027          	fsw	fa5,0(t0) # ffffffffffffa000 <__global_pointer$+0xfffffffffffe7a28>
+   10424:	0003a707          	flw	fa4,0(t2)
+   10428:	01d602b3          	add	t0,a2,t4
+   1042c:	0046839b          	addiw	t2,a3,4
+   10430:	0002a787          	flw	fa5,0(t0)
+   10434:	02039a93          	slli	s5,t2,0x20
+   10438:	0056829b          	addiw	t0,a3,5
+   1043c:	01ead393          	srli	t2,s5,0x1e
+   10440:	01f50fb3          	add	t6,a0,t6
+   10444:	02029a93          	slli	s5,t0,0x20
+   10448:	00efa027          	fsw	fa4,0(t6)
+   1044c:	01ead293          	srli	t0,s5,0x1e
+   10450:	00760fb3          	add	t6,a2,t2
+   10454:	01d50eb3          	add	t4,a0,t4
+   10458:	00fea027          	fsw	fa5,0(t4)
+   1045c:	000fa707          	flw	fa4,0(t6)
+   10460:	00560eb3          	add	t4,a2,t0
+   10464:	00668f9b          	addiw	t6,a3,6
+   10468:	000ea787          	flw	fa5,0(t4)
+   1046c:	020f9a93          	slli	s5,t6,0x20
+   10470:	00768e9b          	addiw	t4,a3,7
+   10474:	01eadf93          	srli	t6,s5,0x1e
+   10478:	007503b3          	add	t2,a0,t2
+   1047c:	020e9a93          	slli	s5,t4,0x20
+   10480:	00e3a027          	fsw	fa4,0(t2)
+   10484:	01eade93          	srli	t4,s5,0x1e
+   10488:	01f603b3          	add	t2,a2,t6
+   1048c:	005502b3          	add	t0,a0,t0
+   10490:	00f2a027          	fsw	fa5,0(t0)
+   10494:	0003a707          	flw	fa4,0(t2)
+   10498:	01d602b3          	add	t0,a2,t4
+   1049c:	0002a787          	flw	fa5,0(t0)
+   104a0:	01f50fb3          	add	t6,a0,t6
+   104a4:	00efa027          	fsw	fa4,0(t6)
+   104a8:	01d50eb3          	add	t4,a0,t4
+   104ac:	0086869b          	addiw	a3,a3,8
+   104b0:	00fea027          	fsw	fa5,0(t4)
+   104b4:	f316e0e3          	bltu	a3,a7,103d4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x1cc>
+   104b8:	0013031b          	addiw	t1,t1,1
+   104bc:	01788bbb          	addw	s7,a7,s7
+   104c0:	e9831ee3          	bne	t1,s8,1035c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x154>
+   104c4:	ffffa637          	lui	a2,0xffffa
+   104c8:	f8860693          	addi	a3,a2,-120 # ffffffffffff9f88 <__global_pointer$+0xfffffffffffe79b0>
+   104cc:	008686b3          	add	a3,a3,s0
+   104d0:	0006be83          	ld	t4,0(a3)
+   104d4:	f8060693          	addi	a3,a2,-128
+   104d8:	008686b3          	add	a3,a3,s0
+   104dc:	f3860613          	addi	a2,a2,-200
+   104e0:	0006ba83          	ld	s5,0(a3)
+   104e4:	00860633          	add	a2,a2,s0
+   104e8:	fb0a069b          	addiw	a3,s4,-80
+   104ec:	ffffabb7          	lui	s7,0xffffa
+   104f0:	00d63023          	sd	a3,0(a2)
+   104f4:	f60b8693          	addi	a3,s7,-160 # ffffffffffff9f60 <__global_pointer$+0xfffffffffffe7988>
+   104f8:	ffee861b          	addiw	a2,t4,-2
+   104fc:	008686b3          	add	a3,a3,s0
+   10500:	00c6b023          	sd	a2,0(a3)
+   10504:	ffffa637          	lui	a2,0xffffa
+   10508:	f7060e93          	addi	t4,a2,-144 # ffffffffffff9f70 <__global_pointer$+0xfffffffffffe7998>
+   1050c:	008e8eb3          	add	t4,t4,s0
+   10510:	015eb023          	sd	s5,0(t4)
+   10514:	f8060e93          	addi	t4,a2,-128
    10518:	008e8eb3          	add	t4,t4,s0
-   1051c:	00eeb023          	sd	a4,0(t4)
-   10520:	00060713          	mv	a4,a2
-   10524:	f7860613          	addi	a2,a2,-136
-   10528:	00860633          	add	a2,a2,s0
-   1052c:	01363023          	sd	s3,0(a2)
-   10530:	f4870613          	addi	a2,a4,-184
-   10534:	00860633          	add	a2,a2,s0
-   10538:	00f63023          	sd	a5,0(a2)
-   1053c:	f6870793          	addi	a5,a4,-152
-   10540:	008787b3          	add	a5,a5,s0
-   10544:	00b7b023          	sd	a1,0(a5)
-   10548:	f4070793          	addi	a5,a4,-192
-   1054c:	000d8f93          	mv	t6,s11
-   10550:	008787b3          	add	a5,a5,s0
-   10554:	000f8593          	mv	a1,t6
-   10558:	0007bf83          	ld	t6,0(a5)
-   1055c:	ff89049b          	addiw	s1,s2,-8
-   10560:	00090393          	mv	t2,s2
-   10564:	04700c13          	li	s8,71
-   10568:	fa8a0d9b          	addiw	s11,s4,-88
-   1056c:	fff00c93          	li	s9,-1
-   10570:	008a051b          	addiw	a0,s4,8
-   10574:	06000b93          	li	s7,96
-   10578:	02029793          	slli	a5,t0,0x20
-   1057c:	01e7d693          	srli	a3,a5,0x1e
-   10580:	00d306b3          	add	a3,t1,a3
-   10584:	53cc6463          	bltu	s8,t3,10aac <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8a4>
-   10588:	ffffd637          	lui	a2,0xffffd
-   1058c:	008607b3          	add	a5,a2,s0
-   10590:	f887b783          	ld	a5,-120(a5)
-   10594:	00038713          	mv	a4,t2
-   10598:	00f3c663          	blt	t2,a5,105a4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x39c>
-   1059c:	008607b3          	add	a5,a2,s0
-   105a0:	f607b703          	ld	a4,-160(a5)
-   105a4:	ffffd7b7          	lui	a5,0xffffd
-   105a8:	f8878793          	addi	a5,a5,-120 # ffffffffffffcf88 <__global_pointer$+0xfffffffffffeab38>
-   105ac:	008787b3          	add	a5,a5,s0
-   105b0:	0007b783          	ld	a5,0(a5)
-   105b4:	000d0613          	mv	a2,s10
-   105b8:	4d9d1863          	bne	s10,s9,10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   105bc:	00e7873b          	addw	a4,a5,a4
-   105c0:	0317073b          	mulw	a4,a4,a7
-   105c4:	ffffd637          	lui	a2,0xffffd
-   105c8:	f7860793          	addi	a5,a2,-136 # ffffffffffffcf78 <__global_pointer$+0xfffffffffffeab28>
-   105cc:	008787b3          	add	a5,a5,s0
-   105d0:	0007b783          	ld	a5,0(a5)
-   105d4:	02071713          	slli	a4,a4,0x20
-   105d8:	02075713          	srli	a4,a4,0x20
-   105dc:	00f70733          	add	a4,a4,a5
-   105e0:	f8060793          	addi	a5,a2,-128
-   105e4:	008787b3          	add	a5,a5,s0
-   105e8:	0007b783          	ld	a5,0(a5)
-   105ec:	00271713          	slli	a4,a4,0x2
-   105f0:	00e78733          	add	a4,a5,a4
-   105f4:	0e088663          	beqz	a7,106e0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x4d8>
-   105f8:	00000793          	li	a5,0
-   105fc:	02079613          	slli	a2,a5,0x20
-   10600:	00178f1b          	addiw	t5,a5,1
-   10604:	01e65993          	srli	s3,a2,0x1e
-   10608:	020f1e93          	slli	t4,t5,0x20
-   1060c:	01370633          	add	a2,a4,s3
-   10610:	01eedf13          	srli	t5,t4,0x1e
-   10614:	00278e9b          	addiw	t4,a5,2
-   10618:	00062707          	flw	fa4,0(a2)
-   1061c:	020e9613          	slli	a2,t4,0x20
-   10620:	01e65e93          	srli	t4,a2,0x1e
-   10624:	01e70633          	add	a2,a4,t5
-   10628:	00062787          	flw	fa5,0(a2)
-   1062c:	0037861b          	addiw	a2,a5,3
-   10630:	02061a93          	slli	s5,a2,0x20
-   10634:	013689b3          	add	s3,a3,s3
-   10638:	00e9a027          	fsw	fa4,0(s3)
-   1063c:	01ead613          	srli	a2,s5,0x1e
-   10640:	01d709b3          	add	s3,a4,t4
-   10644:	01e68f33          	add	t5,a3,t5
-   10648:	00ff2027          	fsw	fa5,0(t5)
-   1064c:	0009a707          	flw	fa4,0(s3)
-   10650:	00c70f33          	add	t5,a4,a2
-   10654:	0047899b          	addiw	s3,a5,4
-   10658:	000f2787          	flw	fa5,0(t5)
-   1065c:	02099a93          	slli	s5,s3,0x20
-   10660:	00578f1b          	addiw	t5,a5,5
-   10664:	01ead993          	srli	s3,s5,0x1e
-   10668:	01d68eb3          	add	t4,a3,t4
-   1066c:	020f1a93          	slli	s5,t5,0x20
-   10670:	00eea027          	fsw	fa4,0(t4)
-   10674:	01eadf13          	srli	t5,s5,0x1e
-   10678:	01370eb3          	add	t4,a4,s3
-   1067c:	00c68633          	add	a2,a3,a2
-   10680:	00f62027          	fsw	fa5,0(a2)
-   10684:	000ea707          	flw	fa4,0(t4)
-   10688:	01e70633          	add	a2,a4,t5
-   1068c:	00678e9b          	addiw	t4,a5,6
-   10690:	00062787          	flw	fa5,0(a2)
-   10694:	020e9a93          	slli	s5,t4,0x20
-   10698:	0077861b          	addiw	a2,a5,7
-   1069c:	01eade93          	srli	t4,s5,0x1e
-   106a0:	013689b3          	add	s3,a3,s3
-   106a4:	02061a93          	slli	s5,a2,0x20
-   106a8:	00e9a027          	fsw	fa4,0(s3)
-   106ac:	01ead613          	srli	a2,s5,0x1e
-   106b0:	01d709b3          	add	s3,a4,t4
-   106b4:	01e68f33          	add	t5,a3,t5
-   106b8:	00ff2027          	fsw	fa5,0(t5)
-   106bc:	0009a707          	flw	fa4,0(s3)
-   106c0:	00c70f33          	add	t5,a4,a2
-   106c4:	000f2787          	flw	fa5,0(t5)
-   106c8:	01d68eb3          	add	t4,a3,t4
-   106cc:	00eea027          	fsw	fa4,0(t4)
-   106d0:	00c68633          	add	a2,a3,a2
-   106d4:	0087879b          	addiw	a5,a5,8
-   106d8:	00f62027          	fsw	fa5,0(a2)
-   106dc:	f317e0e3          	bltu	a5,a7,105fc <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3f4>
-   106e0:	001e0e1b          	addiw	t3,t3,1
-   106e4:	005882bb          	addw	t0,a7,t0
-   106e8:	0013839b          	addiw	t2,t2,1
-   106ec:	0014849b          	addiw	s1,s1,1
-   106f0:	e97e14e3          	bne	t3,s7,10578 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x370>
-   106f4:	ffffd7b7          	lui	a5,0xffffd
-   106f8:	f8878713          	addi	a4,a5,-120 # ffffffffffffcf88 <__global_pointer$+0xfffffffffffeab38>
-   106fc:	02089693          	slli	a3,a7,0x20
-   10700:	00870733          	add	a4,a4,s0
-   10704:	01e6d293          	srli	t0,a3,0x1e
-   10708:	00073e83          	ld	t4,0(a4)
-   1070c:	00f28693          	addi	a3,t0,15
-   10710:	f8078713          	addi	a4,a5,-128
-   10714:	00870733          	add	a4,a4,s0
-   10718:	0046d693          	srli	a3,a3,0x4
-   1071c:	00469693          	slli	a3,a3,0x4
-   10720:	00073f03          	ld	t5,0(a4)
-   10724:	f5078713          	addi	a4,a5,-176
-   10728:	f4878793          	addi	a5,a5,-184
-   1072c:	40d10133          	sub	sp,sp,a3
-   10730:	00870733          	add	a4,a4,s0
-   10734:	008787b3          	add	a5,a5,s0
-   10738:	00073703          	ld	a4,0(a4)
-   1073c:	0007b783          	ld	a5,0(a5)
-   10740:	00058f93          	mv	t6,a1
-   10744:	00010813          	mv	a6,sp
-   10748:	00000693          	li	a3,0
-   1074c:	0e088463          	beqz	a7,10834 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x62c>
-   10750:	02069613          	slli	a2,a3,0x20
-   10754:	01e65593          	srli	a1,a2,0x1e
-   10758:	0016861b          	addiw	a2,a3,1
-   1075c:	0026899b          	addiw	s3,a3,2
-   10760:	02061393          	slli	t2,a2,0x20
-   10764:	00bf8533          	add	a0,t6,a1
-   10768:	01e3d613          	srli	a2,t2,0x1e
-   1076c:	0036849b          	addiw	s1,a3,3
-   10770:	02099393          	slli	t2,s3,0x20
-   10774:	00052707          	flw	fa4,0(a0)
-   10778:	01e3d993          	srli	s3,t2,0x1e
-   1077c:	00cf8533          	add	a0,t6,a2
-   10780:	02049393          	slli	t2,s1,0x20
-   10784:	00052787          	flw	fa5,0(a0)
-   10788:	01e3d493          	srli	s1,t2,0x1e
-   1078c:	013f8533          	add	a0,t6,s3
-   10790:	0046839b          	addiw	t2,a3,4
-   10794:	00052687          	flw	fa3,0(a0)
-   10798:	02039513          	slli	a0,t2,0x20
-   1079c:	01e55393          	srli	t2,a0,0x1e
-   107a0:	00b805b3          	add	a1,a6,a1
-   107a4:	0056851b          	addiw	a0,a3,5
-   107a8:	00e5a027          	fsw	fa4,0(a1)
-   107ac:	02051593          	slli	a1,a0,0x20
-   107b0:	009f8ab3          	add	s5,t6,s1
-   107b4:	01e5d513          	srli	a0,a1,0x1e
-   107b8:	00c80633          	add	a2,a6,a2
-   107bc:	0066859b          	addiw	a1,a3,6
-   107c0:	00f62027          	fsw	fa5,0(a2)
-   107c4:	000aa707          	flw	fa4,0(s5)
-   107c8:	02059613          	slli	a2,a1,0x20
-   107cc:	007f8ab3          	add	s5,t6,t2
-   107d0:	000aa787          	flw	fa5,0(s5)
-   107d4:	01e65593          	srli	a1,a2,0x1e
-   107d8:	00af8ab3          	add	s5,t6,a0
-   107dc:	0076861b          	addiw	a2,a3,7
-   107e0:	013809b3          	add	s3,a6,s3
-   107e4:	00d9a027          	fsw	fa3,0(s3)
-   107e8:	000aa687          	flw	fa3,0(s5)
-   107ec:	02061a93          	slli	s5,a2,0x20
-   107f0:	009804b3          	add	s1,a6,s1
-   107f4:	00bf89b3          	add	s3,t6,a1
-   107f8:	01ead613          	srli	a2,s5,0x1e
-   107fc:	00e4a027          	fsw	fa4,0(s1)
-   10800:	007803b3          	add	t2,a6,t2
-   10804:	00cf84b3          	add	s1,t6,a2
-   10808:	0009a707          	flw	fa4,0(s3)
-   1080c:	00f3a027          	fsw	fa5,0(t2)
-   10810:	00a80533          	add	a0,a6,a0
-   10814:	0004a787          	flw	fa5,0(s1)
-   10818:	00d52027          	fsw	fa3,0(a0)
-   1081c:	00b805b3          	add	a1,a6,a1
-   10820:	00e5a027          	fsw	fa4,0(a1)
-   10824:	00c80633          	add	a2,a6,a2
-   10828:	0086869b          	addiw	a3,a3,8
-   1082c:	00f62027          	fsw	fa5,0(a2)
-   10830:	f316e0e3          	bltu	a3,a7,10750 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x548>
-   10834:	005f8fb3          	add	t6,t6,t0
-   10838:	2e089863          	bnez	a7,10b28 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x920>
-   1083c:	fffe0e1b          	addiw	t3,t3,-1
-   10840:	fe0e1ee3          	bnez	t3,1083c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x634>
-   10844:	0058951b          	slliw	a0,a7,0x5
-   10848:	02051613          	slli	a2,a0,0x20
-   1084c:	02065613          	srli	a2,a2,0x20
-   10850:	00261613          	slli	a2,a2,0x2
-   10854:	40c10133          	sub	sp,sp,a2
-   10858:	000f8693          	mv	a3,t6
-   1085c:	00000593          	li	a1,0
-   10860:	00010e13          	mv	t3,sp
-   10864:	00010613          	mv	a2,sp
-   10868:	04050a63          	beqz	a0,108bc <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x6b4>
-   1086c:	0046a087          	flw	ft1,4(a3)
-   10870:	0086a007          	flw	ft0,8(a3)
-   10874:	00c6a507          	flw	fa0,12(a3)
-   10878:	0106a587          	flw	fa1,16(a3)
-   1087c:	0146a607          	flw	fa2,20(a3)
-   10880:	0186a687          	flw	fa3,24(a3)
-   10884:	01c6a707          	flw	fa4,28(a3)
-   10888:	0006a787          	flw	fa5,0(a3)
-   1088c:	00162227          	fsw	ft1,4(a2)
-   10890:	00062427          	fsw	ft0,8(a2)
-   10894:	00a62627          	fsw	fa0,12(a2)
-   10898:	00b62827          	fsw	fa1,16(a2)
-   1089c:	00c62a27          	fsw	fa2,20(a2)
-   108a0:	00d62c27          	fsw	fa3,24(a2)
-   108a4:	00e62e27          	fsw	fa4,28(a2)
-   108a8:	00f62027          	fsw	fa5,0(a2)
-   108ac:	0085859b          	addiw	a1,a1,8
-   108b0:	02068693          	addi	a3,a3,32
-   108b4:	02060613          	addi	a2,a2,32
-   108b8:	faa5eae3          	bltu	a1,a0,1086c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x664>
-   108bc:	ffffd6b7          	lui	a3,0xffffd
-   108c0:	01068693          	addi	a3,a3,16 # ffffffffffffd010 <__global_pointer$+0xfffffffffffeabc0>
-   108c4:	00d403b3          	add	t2,s0,a3
-   108c8:	01040a93          	addi	s5,s0,16
-   108cc:	00088813          	mv	a6,a7
-   108d0:	00000493          	li	s1,0
-   108d4:	00000993          	li	s3,0
-   108d8:	f8038293          	addi	t0,t2,-128
-   108dc:	00098513          	mv	a0,s3
-   108e0:	14089463          	bnez	a7,10a28 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x820>
-   108e4:	0002a023          	sw	zero,0(t0)
-   108e8:	00428293          	addi	t0,t0,4
-   108ec:	fe539ce3          	bne	t2,t0,108e4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x6dc>
-   108f0:	08038393          	addi	t2,t2,128
-   108f4:	411989bb          	subw	s3,s3,a7
-   108f8:	009884bb          	addw	s1,a7,s1
-   108fc:	0108883b          	addw	a6,a7,a6
-   10900:	fc7a9ce3          	bne	s5,t2,108d8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x6d0>
-   10904:	00178f9b          	addiw	t6,a5,1
-   10908:	02efffbb          	remuw	t6,t6,a4
-   1090c:	ffffd7b7          	lui	a5,0xffffd
-   10910:	f5878793          	addi	a5,a5,-168 # ffffffffffffcf58 <__global_pointer$+0xfffffffffffeab08>
-   10914:	008787b3          	add	a5,a5,s0
-   10918:	0007b783          	ld	a5,0(a5)
-   1091c:	02ff8fbb          	mulw	t6,t6,a5
-   10920:	020f9f93          	slli	t6,t6,0x20
-   10924:	020fdf93          	srli	t6,t6,0x20
-   10928:	0a088063          	beqz	a7,109c8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x7c0>
-   1092c:	ffffd7b7          	lui	a5,0xffffd
-   10930:	f9078793          	addi	a5,a5,-112 # ffffffffffffcf90 <__global_pointer$+0xfffffffffffeab40>
-   10934:	00f40833          	add	a6,s0,a5
-   10938:	00000593          	li	a1,0
-   1093c:	00000e13          	li	t3,0
-   10940:	04000293          	li	t0,64
-   10944:	003e579b          	srliw	a5,t3,0x3
-   10948:	014787bb          	addw	a5,a5,s4
-   1094c:	03d787bb          	mulw	a5,a5,t4
-   10950:	007e7613          	andi	a2,t3,7
-   10954:	0126063b          	addw	a2,a2,s2
-   10958:	005e151b          	slliw	a0,t3,0x5
-   1095c:	00000693          	li	a3,0
-   10960:	00f6063b          	addw	a2,a2,a5
-   10964:	0316063b          	mulw	a2,a2,a7
-   10968:	02061613          	slli	a2,a2,0x20
-   1096c:	02065613          	srli	a2,a2,0x20
-   10970:	01f60633          	add	a2,a2,t6
-   10974:	00261613          	slli	a2,a2,0x2
-   10978:	00cf0633          	add	a2,t5,a2
-   1097c:	01f6f793          	andi	a5,a3,31
-   10980:	00a787bb          	addw	a5,a5,a0
-   10984:	00d5873b          	addw	a4,a1,a3
-   10988:	02079393          	slli	t2,a5,0x20
-   1098c:	01e3d793          	srli	a5,t2,0x1e
-   10990:	02071393          	slli	t2,a4,0x20
-   10994:	01e3d713          	srli	a4,t2,0x1e
-   10998:	00f807b3          	add	a5,a6,a5
-   1099c:	00e30733          	add	a4,t1,a4
-   109a0:	0007a787          	flw	fa5,0(a5)
-   109a4:	00072707          	flw	fa4,0(a4)
-   109a8:	0016869b          	addiw	a3,a3,1
-   109ac:	00460613          	addi	a2,a2,4
-   109b0:	00e7f7d3          	fadd.s	fa5,fa5,fa4
-   109b4:	fef62e27          	fsw	fa5,-4(a2)
-   109b8:	fcd892e3          	bne	a7,a3,1097c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x774>
-   109bc:	001e0e1b          	addiw	t3,t3,1
-   109c0:	00b885bb          	addw	a1,a7,a1
-   109c4:	f85e10e3          	bne	t3,t0,10944 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x73c>
-   109c8:	ffffd2b7          	lui	t0,0xffffd
-   109cc:	f4028293          	addi	t0,t0,-192 # ffffffffffffcf40 <__global_pointer$+0xfffffffffffeaaf0>
-   109d0:	00540133          	add	sp,s0,t0
-   109d4:	000032b7          	lui	t0,0x3
-   109d8:	00510133          	add	sp,sp,t0
-   109dc:	0b813083          	ld	ra,184(sp)
-   109e0:	0b013403          	ld	s0,176(sp)
-   109e4:	0a813483          	ld	s1,168(sp)
-   109e8:	0a013903          	ld	s2,160(sp)
-   109ec:	09813983          	ld	s3,152(sp)
-   109f0:	09013a03          	ld	s4,144(sp)
-   109f4:	08813a83          	ld	s5,136(sp)
-   109f8:	08013b03          	ld	s6,128(sp)
-   109fc:	07813b83          	ld	s7,120(sp)
-   10a00:	07013c03          	ld	s8,112(sp)
-   10a04:	06813c83          	ld	s9,104(sp)
-   10a08:	06013d03          	ld	s10,96(sp)
-   10a0c:	05813d83          	ld	s11,88(sp)
-   10a10:	0c010113          	addi	sp,sp,192
-   10a14:	00008067          	ret
-   10a18:	00f2a027          	fsw	fa5,0(t0) # 3000 <main-0xd0e8>
-   10a1c:	00428293          	addi	t0,t0,4
-   10a20:	00a8853b          	addw	a0,a7,a0
-   10a24:	ec5386e3          	beq	t2,t0,108f0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x6e8>
-   10a28:	f00007d3          	fmv.w.x	fa5,zero
-   10a2c:	00048613          	mv	a2,s1
-   10a30:	00a606bb          	addw	a3,a2,a0
-   10a34:	02069593          	slli	a1,a3,0x20
-   10a38:	02061f93          	slli	t6,a2,0x20
-   10a3c:	01e5d693          	srli	a3,a1,0x1e
-   10a40:	01efd593          	srli	a1,t6,0x1e
-   10a44:	00de06b3          	add	a3,t3,a3
-   10a48:	00b305b3          	add	a1,t1,a1
-   10a4c:	0006a707          	flw	fa4,0(a3)
-   10a50:	0005a687          	flw	fa3,0(a1)
-   10a54:	0016061b          	addiw	a2,a2,1
-   10a58:	78e6f7c3          	fmadd.s	fa5,fa3,fa4,fa5
-   10a5c:	fd061ae3          	bne	a2,a6,10a30 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x828>
-   10a60:	fb9ff06f          	j	10a18 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x810>
-   10a64:	05700793          	li	a5,87
-   10a68:	09c7ee63          	bltu	a5,t3,10b04 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8fc>
-   10a6c:	ffffd7b7          	lui	a5,0xffffd
-   10a70:	f6878793          	addi	a5,a5,-152 # ffffffffffffcf68 <__global_pointer$+0xfffffffffffeab18>
-   10a74:	008787b3          	add	a5,a5,s0
-   10a78:	0007b783          	ld	a5,0(a5)
-   10a7c:	01cf863b          	addw	a2,t6,t3
-   10a80:	00100713          	li	a4,1
-   10a84:	05979a63          	bne	a5,s9,10ad8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8d0>
-   10a88:	ffffdf37          	lui	t5,0xffffd
-   10a8c:	008f0eb3          	add	t4,t5,s0
-   10a90:	f70ebe83          	ld	t4,-144(t4)
-   10a94:	000b0793          	mv	a5,s6
-   10a98:	b3d652e3          	bge	a2,t4,105bc <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3b4>
-   10a9c:	008f07b3          	add	a5,t5,s0
-   10aa0:	f887b783          	ld	a5,-120(a5)
-   10aa4:	02c787bb          	mulw	a5,a5,a2
-   10aa8:	b15ff06f          	j	105bc <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3b4>
-   10aac:	04f00793          	li	a5,79
-   10ab0:	fbc7eae3          	bltu	a5,t3,10a64 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x85c>
-   10ab4:	ffffdeb7          	lui	t4,0xffffd
-   10ab8:	008e87b3          	add	a5,t4,s0
-   10abc:	f887b783          	ld	a5,-120(a5)
-   10ac0:	00048713          	mv	a4,s1
-   10ac4:	00050613          	mv	a2,a0
-   10ac8:	fcf4c0e3          	blt	s1,a5,10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10acc:	008e87b3          	add	a5,t4,s0
-   10ad0:	f607b703          	ld	a4,-160(a5)
-   10ad4:	fb5ff06f          	j	10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10ad8:	ffffdf37          	lui	t5,0xffffd
-   10adc:	f68f0793          	addi	a5,t5,-152 # ffffffffffffcf68 <__global_pointer$+0xfffffffffffeab18>
-   10ae0:	008787b3          	add	a5,a5,s0
-   10ae4:	0007be83          	ld	t4,0(a5)
-   10ae8:	f88f0793          	addi	a5,t5,-120
-   10aec:	008787b3          	add	a5,a5,s0
-   10af0:	0007b783          	ld	a5,0(a5)
-   10af4:	000e8713          	mv	a4,t4
-   10af8:	f8fec8e3          	blt	t4,a5,10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10afc:	ffe7871b          	addiw	a4,a5,-2
-   10b00:	f89ff06f          	j	10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10b04:	ffffd7b7          	lui	a5,0xffffd
-   10b08:	f8878793          	addi	a5,a5,-120 # ffffffffffffcf88 <__global_pointer$+0xfffffffffffeab38>
-   10b0c:	008787b3          	add	a5,a5,s0
-   10b10:	0007b783          	ld	a5,0(a5)
-   10b14:	01cd863b          	addw	a2,s11,t3
-   10b18:	00080713          	mv	a4,a6
-   10b1c:	f6f846e3          	blt	a6,a5,10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10b20:	ffe7871b          	addiw	a4,a5,-2
-   10b24:	f65ff06f          	j	10a88 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x880>
-   10b28:	000126b7          	lui	a3,0x12
-   10b2c:	c546a607          	flw	fa2,-940(a3) # 11c54 <__DATA_BEGIN__+0x4>
-   10b30:	00000513          	li	a0,0
-   10b34:	00030693          	mv	a3,t1
-   10b38:	000123b7          	lui	t2,0x12
-   10b3c:	c503a787          	flw	fa5,-944(t2) # 11c50 <__DATA_BEGIN__>
-   10b40:	005685b3          	add	a1,a3,t0
-   10b44:	00068613          	mv	a2,a3
-   10b48:	00062707          	flw	fa4,0(a2)
-   10b4c:	00460613          	addi	a2,a2,4
-   10b50:	78e777c3          	fmadd.s	fa5,fa4,fa4,fa5
-   10b54:	fec59ae3          	bne	a1,a2,10b48 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x940>
-   10b58:	5807f7d3          	fsqrt.s	fa5,fa5
-   10b5c:	00080613          	mv	a2,a6
-   10b60:	18f67753          	fdiv.s	fa4,fa2,fa5
-   10b64:	0006a787          	flw	fa5,0(a3)
-   10b68:	00062687          	flw	fa3,0(a2)
-   10b6c:	00468693          	addi	a3,a3,4
-   10b70:	00460613          	addi	a2,a2,4
-   10b74:	10d7f7d3          	fmul.s	fa5,fa5,fa3
-   10b78:	10e7f7d3          	fmul.s	fa5,fa5,fa4
-   10b7c:	fef6ae27          	fsw	fa5,-4(a3)
-   10b80:	fed592e3          	bne	a1,a3,10b64 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x95c>
-   10b84:	fffe0e1b          	addiw	t3,t3,-1
-   10b88:	00a8853b          	addw	a0,a7,a0
-   10b8c:	ca0e0ce3          	beqz	t3,10844 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x63c>
-   10b90:	02051613          	slli	a2,a0,0x20
-   10b94:	01e65693          	srli	a3,a2,0x1e
-   10b98:	00d306b3          	add	a3,t1,a3
-   10b9c:	fa1ff06f          	j	10b3c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x934>
+   1051c:	01eeb023          	sd	t5,0(t4)
+   10520:	f7860e93          	addi	t4,a2,-136
+   10524:	008e8eb3          	add	t4,t4,s0
+   10528:	013eb023          	sd	s3,0(t4)
+   1052c:	f4860e93          	addi	t4,a2,-184
+   10530:	00048f93          	mv	t6,s1
+   10534:	008e8eb3          	add	t4,t4,s0
+   10538:	01feb023          	sd	t6,0(t4)
+   1053c:	f4060e93          	addi	t4,a2,-192
+   10540:	008e8eb3          	add	t4,t4,s0
+   10544:	00eeb023          	sd	a4,0(t4)
+   10548:	f6860713          	addi	a4,a2,-152
+   1054c:	00870733          	add	a4,a4,s0
+   10550:	00b73023          	sd	a1,0(a4)
+   10554:	00078593          	mv	a1,a5
+   10558:	f3860793          	addi	a5,a2,-200
+   1055c:	008787b3          	add	a5,a5,s0
+   10560:	0007bf83          	ld	t6,0(a5)
+   10564:	000d8293          	mv	t0,s11
+   10568:	ff89049b          	addiw	s1,s2,-8
+   1056c:	00090393          	mv	t2,s2
+   10570:	04700c13          	li	s8,71
+   10574:	fa8a0d9b          	addiw	s11,s4,-88
+   10578:	fff00c93          	li	s9,-1
+   1057c:	008a051b          	addiw	a0,s4,8
+   10580:	06000b93          	li	s7,96
+   10584:	02029793          	slli	a5,t0,0x20
+   10588:	01e7d693          	srli	a3,a5,0x1e
+   1058c:	00de06b3          	add	a3,t3,a3
+   10590:	6a6c6263          	bltu	s8,t1,10c34 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa2c>
+   10594:	ffffa637          	lui	a2,0xffffa
+   10598:	008607b3          	add	a5,a2,s0
+   1059c:	f887b783          	ld	a5,-120(a5)
+   105a0:	00038713          	mv	a4,t2
+   105a4:	00f3c663          	blt	t2,a5,105b0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3a8>
+   105a8:	008607b3          	add	a5,a2,s0
+   105ac:	f607b703          	ld	a4,-160(a5)
+   105b0:	ffffa7b7          	lui	a5,0xffffa
+   105b4:	f8878793          	addi	a5,a5,-120 # ffffffffffff9f88 <__global_pointer$+0xfffffffffffe79b0>
+   105b8:	008787b3          	add	a5,a5,s0
+   105bc:	0007b783          	ld	a5,0(a5)
+   105c0:	000d0613          	mv	a2,s10
+   105c4:	659d1663          	bne	s10,s9,10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   105c8:	00e7873b          	addw	a4,a5,a4
+   105cc:	0317073b          	mulw	a4,a4,a7
+   105d0:	ffffa637          	lui	a2,0xffffa
+   105d4:	f7860793          	addi	a5,a2,-136 # ffffffffffff9f78 <__global_pointer$+0xfffffffffffe79a0>
+   105d8:	008787b3          	add	a5,a5,s0
+   105dc:	0007b783          	ld	a5,0(a5)
+   105e0:	02071713          	slli	a4,a4,0x20
+   105e4:	02075713          	srli	a4,a4,0x20
+   105e8:	00f70733          	add	a4,a4,a5
+   105ec:	f8060793          	addi	a5,a2,-128
+   105f0:	008787b3          	add	a5,a5,s0
+   105f4:	0007b783          	ld	a5,0(a5)
+   105f8:	00271713          	slli	a4,a4,0x2
+   105fc:	00e78733          	add	a4,a5,a4
+   10600:	0e088663          	beqz	a7,106ec <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x4e4>
+   10604:	00000793          	li	a5,0
+   10608:	02079613          	slli	a2,a5,0x20
+   1060c:	00178f1b          	addiw	t5,a5,1
+   10610:	01e65993          	srli	s3,a2,0x1e
+   10614:	020f1e93          	slli	t4,t5,0x20
+   10618:	01370633          	add	a2,a4,s3
+   1061c:	01eedf13          	srli	t5,t4,0x1e
+   10620:	00278e9b          	addiw	t4,a5,2
+   10624:	00062707          	flw	fa4,0(a2)
+   10628:	020e9613          	slli	a2,t4,0x20
+   1062c:	01e65e93          	srli	t4,a2,0x1e
+   10630:	01e70633          	add	a2,a4,t5
+   10634:	00062787          	flw	fa5,0(a2)
+   10638:	0037861b          	addiw	a2,a5,3
+   1063c:	02061a93          	slli	s5,a2,0x20
+   10640:	013689b3          	add	s3,a3,s3
+   10644:	00e9a027          	fsw	fa4,0(s3)
+   10648:	01ead613          	srli	a2,s5,0x1e
+   1064c:	01d709b3          	add	s3,a4,t4
+   10650:	01e68f33          	add	t5,a3,t5
+   10654:	00ff2027          	fsw	fa5,0(t5)
+   10658:	0009a707          	flw	fa4,0(s3)
+   1065c:	00c70f33          	add	t5,a4,a2
+   10660:	0047899b          	addiw	s3,a5,4
+   10664:	000f2787          	flw	fa5,0(t5)
+   10668:	02099a93          	slli	s5,s3,0x20
+   1066c:	00578f1b          	addiw	t5,a5,5
+   10670:	01ead993          	srli	s3,s5,0x1e
+   10674:	01d68eb3          	add	t4,a3,t4
+   10678:	020f1a93          	slli	s5,t5,0x20
+   1067c:	00eea027          	fsw	fa4,0(t4)
+   10680:	01eadf13          	srli	t5,s5,0x1e
+   10684:	01370eb3          	add	t4,a4,s3
+   10688:	00c68633          	add	a2,a3,a2
+   1068c:	00f62027          	fsw	fa5,0(a2)
+   10690:	000ea707          	flw	fa4,0(t4)
+   10694:	01e70633          	add	a2,a4,t5
+   10698:	00678e9b          	addiw	t4,a5,6
+   1069c:	00062787          	flw	fa5,0(a2)
+   106a0:	020e9a93          	slli	s5,t4,0x20
+   106a4:	0077861b          	addiw	a2,a5,7
+   106a8:	01eade93          	srli	t4,s5,0x1e
+   106ac:	013689b3          	add	s3,a3,s3
+   106b0:	02061a93          	slli	s5,a2,0x20
+   106b4:	00e9a027          	fsw	fa4,0(s3)
+   106b8:	01ead613          	srli	a2,s5,0x1e
+   106bc:	01d709b3          	add	s3,a4,t4
+   106c0:	01e68f33          	add	t5,a3,t5
+   106c4:	00ff2027          	fsw	fa5,0(t5)
+   106c8:	0009a707          	flw	fa4,0(s3)
+   106cc:	00c70f33          	add	t5,a4,a2
+   106d0:	000f2787          	flw	fa5,0(t5)
+   106d4:	01d68eb3          	add	t4,a3,t4
+   106d8:	00eea027          	fsw	fa4,0(t4)
+   106dc:	00c68633          	add	a2,a3,a2
+   106e0:	0087879b          	addiw	a5,a5,8
+   106e4:	00f62027          	fsw	fa5,0(a2)
+   106e8:	f317e0e3          	bltu	a5,a7,10608 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x400>
+   106ec:	0013031b          	addiw	t1,t1,1
+   106f0:	005882bb          	addw	t0,a7,t0
+   106f4:	0013839b          	addiw	t2,t2,1
+   106f8:	0014849b          	addiw	s1,s1,1
+   106fc:	e97314e3          	bne	t1,s7,10584 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x37c>
+   10700:	ffffa737          	lui	a4,0xffffa
+   10704:	f8870793          	addi	a5,a4,-120 # ffffffffffff9f88 <__global_pointer$+0xfffffffffffe79b0>
+   10708:	02089693          	slli	a3,a7,0x20
+   1070c:	008787b3          	add	a5,a5,s0
+   10710:	01e6d813          	srli	a6,a3,0x1e
+   10714:	0007be83          	ld	t4,0(a5)
+   10718:	00f80693          	addi	a3,a6,15
+   1071c:	f8070793          	addi	a5,a4,-128
+   10720:	008787b3          	add	a5,a5,s0
+   10724:	0046d693          	srli	a3,a3,0x4
+   10728:	00469693          	slli	a3,a3,0x4
+   1072c:	0007bf03          	ld	t5,0(a5)
+   10730:	f4870793          	addi	a5,a4,-184
+   10734:	f4070713          	addi	a4,a4,-192
+   10738:	008787b3          	add	a5,a5,s0
+   1073c:	40d10133          	sub	sp,sp,a3
+   10740:	00870733          	add	a4,a4,s0
+   10744:	0007bf83          	ld	t6,0(a5)
+   10748:	00073703          	ld	a4,0(a4)
+   1074c:	00058793          	mv	a5,a1
+   10750:	00010293          	mv	t0,sp
+   10754:	00000693          	li	a3,0
+   10758:	0e088463          	beqz	a7,10840 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x638>
+   1075c:	02069613          	slli	a2,a3,0x20
+   10760:	01e65593          	srli	a1,a2,0x1e
+   10764:	0016861b          	addiw	a2,a3,1
+   10768:	0026899b          	addiw	s3,a3,2
+   1076c:	02061393          	slli	t2,a2,0x20
+   10770:	00bf8533          	add	a0,t6,a1
+   10774:	01e3d613          	srli	a2,t2,0x1e
+   10778:	0036849b          	addiw	s1,a3,3
+   1077c:	02099393          	slli	t2,s3,0x20
+   10780:	00052707          	flw	fa4,0(a0)
+   10784:	01e3d993          	srli	s3,t2,0x1e
+   10788:	00cf8533          	add	a0,t6,a2
+   1078c:	02049393          	slli	t2,s1,0x20
+   10790:	00052787          	flw	fa5,0(a0)
+   10794:	01e3d493          	srli	s1,t2,0x1e
+   10798:	013f8533          	add	a0,t6,s3
+   1079c:	0046839b          	addiw	t2,a3,4
+   107a0:	00052687          	flw	fa3,0(a0)
+   107a4:	02039513          	slli	a0,t2,0x20
+   107a8:	01e55393          	srli	t2,a0,0x1e
+   107ac:	00b285b3          	add	a1,t0,a1
+   107b0:	0056851b          	addiw	a0,a3,5
+   107b4:	00e5a027          	fsw	fa4,0(a1)
+   107b8:	02051593          	slli	a1,a0,0x20
+   107bc:	009f8ab3          	add	s5,t6,s1
+   107c0:	01e5d513          	srli	a0,a1,0x1e
+   107c4:	00c28633          	add	a2,t0,a2
+   107c8:	0066859b          	addiw	a1,a3,6
+   107cc:	00f62027          	fsw	fa5,0(a2)
+   107d0:	000aa707          	flw	fa4,0(s5)
+   107d4:	02059613          	slli	a2,a1,0x20
+   107d8:	007f8ab3          	add	s5,t6,t2
+   107dc:	000aa787          	flw	fa5,0(s5)
+   107e0:	01e65593          	srli	a1,a2,0x1e
+   107e4:	00af8ab3          	add	s5,t6,a0
+   107e8:	0076861b          	addiw	a2,a3,7
+   107ec:	013289b3          	add	s3,t0,s3
+   107f0:	00d9a027          	fsw	fa3,0(s3)
+   107f4:	000aa687          	flw	fa3,0(s5)
+   107f8:	02061a93          	slli	s5,a2,0x20
+   107fc:	009284b3          	add	s1,t0,s1
+   10800:	00bf89b3          	add	s3,t6,a1
+   10804:	01ead613          	srli	a2,s5,0x1e
+   10808:	00e4a027          	fsw	fa4,0(s1)
+   1080c:	007283b3          	add	t2,t0,t2
+   10810:	00cf84b3          	add	s1,t6,a2
+   10814:	0009a707          	flw	fa4,0(s3)
+   10818:	00f3a027          	fsw	fa5,0(t2)
+   1081c:	00a28533          	add	a0,t0,a0
+   10820:	0004a787          	flw	fa5,0(s1)
+   10824:	00d52027          	fsw	fa3,0(a0)
+   10828:	00b285b3          	add	a1,t0,a1
+   1082c:	00e5a027          	fsw	fa4,0(a1)
+   10830:	00c28633          	add	a2,t0,a2
+   10834:	0086869b          	addiw	a3,a3,8
+   10838:	00f62027          	fsw	fa5,0(a2)
+   1083c:	f316e0e3          	bltu	a3,a7,1075c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x554>
+   10840:	010f8fb3          	add	t6,t6,a6
+   10844:	46089663          	bnez	a7,10cb0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xaa8>
+   10848:	fff3031b          	addiw	t1,t1,-1
+   1084c:	fe031ee3          	bnez	t1,10848 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x640>
+   10850:	ffffa6b7          	lui	a3,0xffffa
+   10854:	f5068693          	addi	a3,a3,-176 # ffffffffffff9f50 <__global_pointer$+0xfffffffffffe7978>
+   10858:	008686b3          	add	a3,a3,s0
+   1085c:	0006b683          	ld	a3,0(a3)
+   10860:	0058999b          	slliw	s3,a7,0x5
+   10864:	02099a93          	slli	s5,s3,0x20
+   10868:	020ada93          	srli	s5,s5,0x20
+   1086c:	00de03b3          	add	t2,t3,a3
+   10870:	002a9693          	slli	a3,s5,0x2
+   10874:	40d10133          	sub	sp,sp,a3
+   10878:	00068a93          	mv	s5,a3
+   1087c:	00010293          	mv	t0,sp
+   10880:	18098063          	beqz	s3,10a00 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x7f8>
+   10884:	000f8613          	mv	a2,t6
+   10888:	00010693          	mv	a3,sp
+   1088c:	00000593          	li	a1,0
+   10890:	00462087          	flw	ft1,4(a2)
+   10894:	00862007          	flw	ft0,8(a2)
+   10898:	00c62507          	flw	fa0,12(a2)
+   1089c:	01062587          	flw	fa1,16(a2)
+   108a0:	01462607          	flw	fa2,20(a2)
+   108a4:	01862687          	flw	fa3,24(a2)
+   108a8:	01c62707          	flw	fa4,28(a2)
+   108ac:	00062787          	flw	fa5,0(a2)
+   108b0:	0016a227          	fsw	ft1,4(a3)
+   108b4:	0006a427          	fsw	ft0,8(a3)
+   108b8:	00a6a627          	fsw	fa0,12(a3)
+   108bc:	00b6a827          	fsw	fa1,16(a3)
+   108c0:	00c6aa27          	fsw	fa2,20(a3)
+   108c4:	00d6ac27          	fsw	fa3,24(a3)
+   108c8:	00e6ae27          	fsw	fa4,28(a3)
+   108cc:	00f6a027          	fsw	fa5,0(a3)
+   108d0:	0085859b          	addiw	a1,a1,8
+   108d4:	02060613          	addi	a2,a2,32
+   108d8:	02068693          	addi	a3,a3,32
+   108dc:	fb35eae3          	bltu	a1,s3,10890 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x688>
+   108e0:	015f8fb3          	add	t6,t6,s5
+   108e4:	0c7e7063          	bgeu	t3,t2,109a4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x79c>
+   108e8:	01528b33          	add	s6,t0,s5
+   108ec:	0b62fc63          	bgeu	t0,s6,109a4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x79c>
+   108f0:	ffffa6b7          	lui	a3,0xffffa
+   108f4:	f9068693          	addi	a3,a3,-112 # ffffffffffff9f90 <__global_pointer$+0xfffffffffffe79b8>
+   108f8:	00d40333          	add	t1,s0,a3
+   108fc:	000e0493          	mv	s1,t3
+   10900:	000e0593          	mv	a1,t3
+   10904:	00058b93          	mv	s7,a1
+   10908:	00028513          	mv	a0,t0
+   1090c:	010585b3          	add	a1,a1,a6
+   10910:	f00007d3          	fmv.w.x	fa5,zero
+   10914:	06b4fc63          	bgeu	s1,a1,1098c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x784>
+   10918:	00050613          	mv	a2,a0
+   1091c:	000b8693          	mv	a3,s7
+   10920:	0006a687          	flw	fa3,0(a3)
+   10924:	00062587          	flw	fa1,0(a2)
+   10928:	0046a707          	flw	fa4,4(a3)
+   1092c:	00462607          	flw	fa2,4(a2)
+   10930:	78b6f7c3          	fmadd.s	fa5,fa3,fa1,fa5
+   10934:	00862007          	flw	ft0,8(a2)
+   10938:	0086a507          	flw	fa0,8(a3)
+   1093c:	00c6a587          	flw	fa1,12(a3)
+   10940:	00c62207          	flw	ft4,12(a2)
+   10944:	78c777c3          	fmadd.s	fa5,fa4,fa2,fa5
+   10948:	01062187          	flw	ft3,16(a2)
+   1094c:	0106a607          	flw	fa2,16(a3)
+   10950:	0146a687          	flw	fa3,20(a3)
+   10954:	01462107          	flw	ft2,20(a2)
+   10958:	78057543          	fmadd.s	fa0,fa0,ft0,fa5
+   1095c:	0186a707          	flw	fa4,24(a3)
+   10960:	01862087          	flw	ft1,24(a2)
+   10964:	01c6a787          	flw	fa5,28(a3)
+   10968:	01c62007          	flw	ft0,28(a2)
+   1096c:	5045f5c3          	fmadd.s	fa1,fa1,ft4,fa0
+   10970:	02068693          	addi	a3,a3,32
+   10974:	02060613          	addi	a2,a2,32
+   10978:	58367643          	fmadd.s	fa2,fa2,ft3,fa1
+   1097c:	6026f6c3          	fmadd.s	fa3,fa3,ft2,fa2
+   10980:	68177743          	fmadd.s	fa4,fa4,ft1,fa3
+   10984:	7007f7c3          	fmadd.s	fa5,fa5,ft0,fa4
+   10988:	f8b6ece3          	bltu	a3,a1,10920 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x718>
+   1098c:	01050533          	add	a0,a0,a6
+   10990:	00f32027          	fsw	fa5,0(t1)
+   10994:	00430313          	addi	t1,t1,4
+   10998:	f7656ce3          	bltu	a0,s6,10910 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x708>
+   1099c:	010484b3          	add	s1,s1,a6
+   109a0:	f675e2e3          	bltu	a1,t2,10904 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x6fc>
+   109a4:	000f8693          	mv	a3,t6
+   109a8:	00028613          	mv	a2,t0
+   109ac:	00000593          	li	a1,0
+   109b0:	0046a087          	flw	ft1,4(a3)
+   109b4:	0086a007          	flw	ft0,8(a3)
+   109b8:	00c6a507          	flw	fa0,12(a3)
+   109bc:	0106a587          	flw	fa1,16(a3)
+   109c0:	0146a607          	flw	fa2,20(a3)
+   109c4:	0186a687          	flw	fa3,24(a3)
+   109c8:	01c6a707          	flw	fa4,28(a3)
+   109cc:	0006a787          	flw	fa5,0(a3)
+   109d0:	00162227          	fsw	ft1,4(a2)
+   109d4:	00062427          	fsw	ft0,8(a2)
+   109d8:	00a62627          	fsw	fa0,12(a2)
+   109dc:	00b62827          	fsw	fa1,16(a2)
+   109e0:	00c62a27          	fsw	fa2,20(a2)
+   109e4:	00d62c27          	fsw	fa3,24(a2)
+   109e8:	00e62e27          	fsw	fa4,28(a2)
+   109ec:	00f62027          	fsw	fa5,0(a2)
+   109f0:	0085859b          	addiw	a1,a1,8
+   109f4:	02068693          	addi	a3,a3,32
+   109f8:	02060613          	addi	a2,a2,32
+   109fc:	fb35eae3          	bltu	a1,s3,109b0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x7a8>
+   10a00:	0c7e7063          	bgeu	t3,t2,10ac0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8b8>
+   10a04:	01528ab3          	add	s5,t0,s5
+   10a08:	0b52fc63          	bgeu	t0,s5,10ac0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8b8>
+   10a0c:	ffffd6b7          	lui	a3,0xffffd
+   10a10:	f9068693          	addi	a3,a3,-112 # ffffffffffffcf90 <__global_pointer$+0xfffffffffffea9b8>
+   10a14:	00d40333          	add	t1,s0,a3
+   10a18:	000e0f93          	mv	t6,t3
+   10a1c:	000e0593          	mv	a1,t3
+   10a20:	00058493          	mv	s1,a1
+   10a24:	00028513          	mv	a0,t0
+   10a28:	010585b3          	add	a1,a1,a6
+   10a2c:	f00007d3          	fmv.w.x	fa5,zero
+   10a30:	06bffc63          	bgeu	t6,a1,10aa8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x8a0>
+   10a34:	00050613          	mv	a2,a0
+   10a38:	00048693          	mv	a3,s1
+   10a3c:	0006a687          	flw	fa3,0(a3)
+   10a40:	00062587          	flw	fa1,0(a2)
+   10a44:	0046a707          	flw	fa4,4(a3)
+   10a48:	00462607          	flw	fa2,4(a2)
+   10a4c:	78b6f7c3          	fmadd.s	fa5,fa3,fa1,fa5
+   10a50:	00862007          	flw	ft0,8(a2)
+   10a54:	0086a507          	flw	fa0,8(a3)
+   10a58:	00c6a587          	flw	fa1,12(a3)
+   10a5c:	00c62207          	flw	ft4,12(a2)
+   10a60:	78c777c3          	fmadd.s	fa5,fa4,fa2,fa5
+   10a64:	01062187          	flw	ft3,16(a2)
+   10a68:	0106a607          	flw	fa2,16(a3)
+   10a6c:	0146a687          	flw	fa3,20(a3)
+   10a70:	01462107          	flw	ft2,20(a2)
+   10a74:	78057543          	fmadd.s	fa0,fa0,ft0,fa5
+   10a78:	0186a707          	flw	fa4,24(a3)
+   10a7c:	01862087          	flw	ft1,24(a2)
+   10a80:	01c6a787          	flw	fa5,28(a3)
+   10a84:	01c62007          	flw	ft0,28(a2)
+   10a88:	5045f5c3          	fmadd.s	fa1,fa1,ft4,fa0
+   10a8c:	02068693          	addi	a3,a3,32
+   10a90:	02060613          	addi	a2,a2,32
+   10a94:	58367643          	fmadd.s	fa2,fa2,ft3,fa1
+   10a98:	6026f6c3          	fmadd.s	fa3,fa3,ft2,fa2
+   10a9c:	68177743          	fmadd.s	fa4,fa4,ft1,fa3
+   10aa0:	7007f7c3          	fmadd.s	fa5,fa5,ft0,fa4
+   10aa4:	f8b6ece3          	bltu	a3,a1,10a3c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x834>
+   10aa8:	01050533          	add	a0,a0,a6
+   10aac:	00f32027          	fsw	fa5,0(t1)
+   10ab0:	00430313          	addi	t1,t1,4
+   10ab4:	f7556ce3          	bltu	a0,s5,10a2c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x824>
+   10ab8:	010f8fb3          	add	t6,t6,a6
+   10abc:	f675e2e3          	bltu	a1,t2,10a20 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x818>
+   10ac0:	0017829b          	addiw	t0,a5,1
+   10ac4:	ffffa7b7          	lui	a5,0xffffa
+   10ac8:	f5878793          	addi	a5,a5,-168 # ffffffffffff9f58 <__global_pointer$+0xfffffffffffe7980>
+   10acc:	008787b3          	add	a5,a5,s0
+   10ad0:	0007b783          	ld	a5,0(a5)
+   10ad4:	00000593          	li	a1,0
+   10ad8:	00000f93          	li	t6,0
+   10adc:	02f2f2bb          	remuw	t0,t0,a5
+   10ae0:	02e282bb          	mulw	t0,t0,a4
+   10ae4:	02029293          	slli	t0,t0,0x20
+   10ae8:	0202d293          	srli	t0,t0,0x20
+   10aec:	0a088863          	beqz	a7,10b9c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x994>
+   10af0:	ffffa7b7          	lui	a5,0xffffa
+   10af4:	f9078793          	addi	a5,a5,-112 # ffffffffffff9f90 <__global_pointer$+0xfffffffffffe79b8>
+   10af8:	00f40333          	add	t1,s0,a5
+   10afc:	ffffd7b7          	lui	a5,0xffffd
+   10b00:	f9078793          	addi	a5,a5,-112 # ffffffffffffcf90 <__global_pointer$+0xfffffffffffea9b8>
+   10b04:	00f40833          	add	a6,s0,a5
+   10b08:	04000393          	li	t2,64
+   10b0c:	003fd79b          	srliw	a5,t6,0x3
+   10b10:	014787bb          	addw	a5,a5,s4
+   10b14:	03d787bb          	mulw	a5,a5,t4
+   10b18:	007ff613          	andi	a2,t6,7
+   10b1c:	0126063b          	addw	a2,a2,s2
+   10b20:	005f951b          	slliw	a0,t6,0x5
+   10b24:	00000693          	li	a3,0
+   10b28:	00f6063b          	addw	a2,a2,a5
+   10b2c:	0316063b          	mulw	a2,a2,a7
+   10b30:	02061613          	slli	a2,a2,0x20
+   10b34:	02065613          	srli	a2,a2,0x20
+   10b38:	00560633          	add	a2,a2,t0
+   10b3c:	00261613          	slli	a2,a2,0x2
+   10b40:	00cf0633          	add	a2,t5,a2
+   10b44:	01f6f793          	andi	a5,a3,31
+   10b48:	00a787bb          	addw	a5,a5,a0
+   10b4c:	00d5873b          	addw	a4,a1,a3
+   10b50:	02079493          	slli	s1,a5,0x20
+   10b54:	01e4d793          	srli	a5,s1,0x1e
+   10b58:	02071493          	slli	s1,a4,0x20
+   10b5c:	01e4d713          	srli	a4,s1,0x1e
+   10b60:	00ee0733          	add	a4,t3,a4
+   10b64:	00f304b3          	add	s1,t1,a5
+   10b68:	0004a687          	flw	fa3,0(s1)
+   10b6c:	00072787          	flw	fa5,0(a4)
+   10b70:	00f807b3          	add	a5,a6,a5
+   10b74:	0007a707          	flw	fa4,0(a5)
+   10b78:	00d7f7d3          	fadd.s	fa5,fa5,fa3
+   10b7c:	0016869b          	addiw	a3,a3,1
+   10b80:	00460613          	addi	a2,a2,4
+   10b84:	08e7f7d3          	fsub.s	fa5,fa5,fa4
+   10b88:	fef62e27          	fsw	fa5,-4(a2)
+   10b8c:	fad89ce3          	bne	a7,a3,10b44 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x93c>
+   10b90:	001f8f9b          	addiw	t6,t6,1
+   10b94:	00b885bb          	addw	a1,a7,a1
+   10b98:	f67f9ae3          	bne	t6,t2,10b0c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x904>
+   10b9c:	ffffa2b7          	lui	t0,0xffffa
+   10ba0:	f3028293          	addi	t0,t0,-208 # ffffffffffff9f30 <__global_pointer$+0xfffffffffffe7958>
+   10ba4:	00540133          	add	sp,s0,t0
+   10ba8:	000062b7          	lui	t0,0x6
+   10bac:	00510133          	add	sp,sp,t0
+   10bb0:	0c813083          	ld	ra,200(sp)
+   10bb4:	0c013403          	ld	s0,192(sp)
+   10bb8:	0b813483          	ld	s1,184(sp)
+   10bbc:	0b013903          	ld	s2,176(sp)
+   10bc0:	0a813983          	ld	s3,168(sp)
+   10bc4:	0a013a03          	ld	s4,160(sp)
+   10bc8:	09813a83          	ld	s5,152(sp)
+   10bcc:	09013b03          	ld	s6,144(sp)
+   10bd0:	08813b83          	ld	s7,136(sp)
+   10bd4:	08013c03          	ld	s8,128(sp)
+   10bd8:	07813c83          	ld	s9,120(sp)
+   10bdc:	07013d03          	ld	s10,112(sp)
+   10be0:	06813d83          	ld	s11,104(sp)
+   10be4:	0d010113          	addi	sp,sp,208
+   10be8:	00008067          	ret
+   10bec:	05700793          	li	a5,87
+   10bf0:	0867ee63          	bltu	a5,t1,10c8c <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa84>
+   10bf4:	ffffa7b7          	lui	a5,0xffffa
+   10bf8:	f6878793          	addi	a5,a5,-152 # ffffffffffff9f68 <__global_pointer$+0xfffffffffffe7990>
+   10bfc:	008787b3          	add	a5,a5,s0
+   10c00:	0007b783          	ld	a5,0(a5)
+   10c04:	006f863b          	addw	a2,t6,t1
+   10c08:	00100713          	li	a4,1
+   10c0c:	05979a63          	bne	a5,s9,10c60 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa58>
+   10c10:	ffffaf37          	lui	t5,0xffffa
+   10c14:	008f0eb3          	add	t4,t5,s0
+   10c18:	f70ebe83          	ld	t4,-144(t4)
+   10c1c:	000b0793          	mv	a5,s6
+   10c20:	9bd654e3          	bge	a2,t4,105c8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3c0>
+   10c24:	008f07b3          	add	a5,t5,s0
+   10c28:	f887b783          	ld	a5,-120(a5)
+   10c2c:	02c787bb          	mulw	a5,a5,a2
+   10c30:	999ff06f          	j	105c8 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x3c0>
+   10c34:	04f00793          	li	a5,79
+   10c38:	fa67eae3          	bltu	a5,t1,10bec <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x9e4>
+   10c3c:	ffffaeb7          	lui	t4,0xffffa
+   10c40:	008e87b3          	add	a5,t4,s0
+   10c44:	f887b783          	ld	a5,-120(a5)
+   10c48:	00048713          	mv	a4,s1
+   10c4c:	00050613          	mv	a2,a0
+   10c50:	fcf4c0e3          	blt	s1,a5,10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10c54:	008e87b3          	add	a5,t4,s0
+   10c58:	f607b703          	ld	a4,-160(a5)
+   10c5c:	fb5ff06f          	j	10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10c60:	ffffaf37          	lui	t5,0xffffa
+   10c64:	f68f0793          	addi	a5,t5,-152 # ffffffffffff9f68 <__global_pointer$+0xfffffffffffe7990>
+   10c68:	008787b3          	add	a5,a5,s0
+   10c6c:	0007be83          	ld	t4,0(a5)
+   10c70:	f88f0793          	addi	a5,t5,-120
+   10c74:	008787b3          	add	a5,a5,s0
+   10c78:	0007b783          	ld	a5,0(a5)
+   10c7c:	000e8713          	mv	a4,t4
+   10c80:	f8fec8e3          	blt	t4,a5,10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10c84:	ffe7871b          	addiw	a4,a5,-2
+   10c88:	f89ff06f          	j	10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10c8c:	ffffa7b7          	lui	a5,0xffffa
+   10c90:	f8878793          	addi	a5,a5,-120 # ffffffffffff9f88 <__global_pointer$+0xfffffffffffe79b0>
+   10c94:	008787b3          	add	a5,a5,s0
+   10c98:	0007b783          	ld	a5,0(a5)
+   10c9c:	006d863b          	addw	a2,s11,t1
+   10ca0:	00080713          	mv	a4,a6
+   10ca4:	f6f846e3          	blt	a6,a5,10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10ca8:	ffe7871b          	addiw	a4,a5,-2
+   10cac:	f65ff06f          	j	10c10 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xa08>
+   10cb0:	000126b7          	lui	a3,0x12
+   10cb4:	ddc6a607          	flw	fa2,-548(a3) # 11ddc <__DATA_BEGIN__+0x4>
+   10cb8:	00000513          	li	a0,0
+   10cbc:	000e0693          	mv	a3,t3
+   10cc0:	000123b7          	lui	t2,0x12
+   10cc4:	dd83a787          	flw	fa5,-552(t2) # 11dd8 <__DATA_BEGIN__>
+   10cc8:	010685b3          	add	a1,a3,a6
+   10ccc:	00068613          	mv	a2,a3
+   10cd0:	00062707          	flw	fa4,0(a2)
+   10cd4:	00460613          	addi	a2,a2,4
+   10cd8:	78e777c3          	fmadd.s	fa5,fa4,fa4,fa5
+   10cdc:	fec59ae3          	bne	a1,a2,10cd0 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xac8>
+   10ce0:	5807f7d3          	fsqrt.s	fa5,fa5
+   10ce4:	00028613          	mv	a2,t0
+   10ce8:	18f67753          	fdiv.s	fa4,fa2,fa5
+   10cec:	0006a787          	flw	fa5,0(a3)
+   10cf0:	00062687          	flw	fa3,0(a2)
+   10cf4:	00468693          	addi	a3,a3,4
+   10cf8:	00460613          	addi	a2,a2,4
+   10cfc:	10d7f7d3          	fmul.s	fa5,fa5,fa3
+   10d00:	10e7f7d3          	fmul.s	fa5,fa5,fa4
+   10d04:	fef6ae27          	fsw	fa5,-4(a3)
+   10d08:	fed592e3          	bne	a1,a3,10cec <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xae4>
+   10d0c:	fff3031b          	addiw	t1,t1,-1
+   10d10:	00a8853b          	addw	a0,a7,a0
+   10d14:	b2030ee3          	beqz	t1,10850 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0x648>
+   10d18:	02051613          	slli	a2,a0,0x20
+   10d1c:	01e65693          	srli	a3,a2,0x1e
+   10d20:	00de06b3          	add	a3,t3,a3
+   10d24:	fa1ff06f          	j	10cc4 <_ZL10den_windowRK14TRaXKernelArgsjj.constprop.0+0xabc>
