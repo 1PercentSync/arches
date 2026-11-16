@@ -28,8 +28,8 @@
 - [x] `TRaXKernelArgs` 加 token 区域指针、权重指针、block 配置（C、头数、网格宽高、遍数、区域数）；MLP 分支数不设字段，kernel 里用 C/8
 - [x] 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-passes`，定义在 `include/sim-config.hpp`，模拟器和原生程序共用）；头数按 C 查表填（32/64 → 2，96/128 → 4，160 → 8）；区域数固定填 2
 - [x] `initilize_buffers` 分配 token 区域和权重缓冲（每一遍一套权重），填随机 float
-- [ ] 写一个最小测试 kernel：从 arena 和权重各读一个值写进 framebuffer，原生和模拟一致
-- [ ] 验证：测试 kernel 通过
+- [x] 写一个测试 kernel（`riscv/den-args-test`）：把配置、全部 token 和全部权重逐个写进 framebuffer，和原生运行逐像素比较
+- [x] 验证：`scripts/m1/phase4-args.sh` 通过（默认配置，模拟和原生 102,400 个像素零差异）
 
 ### 4.3 窗口工作区
 
