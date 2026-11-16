@@ -10,7 +10,7 @@ shift $(( $# < 1 ? $# : 1 ))
 BIN="${ARCHES_BIN:-$ROOT/build/release/arches}"
 DATASETS="${ARCHES_DATASET_DIR:-$ROOT/datasets}"
 
-make -C "$ROOT/src/trax-kernel" riscv/denoiser
+make -C "$ROOT/src/trax-kernel" riscv/denoiser riscv/denoiser.dump
 mkdir -p "$OUT"
 ( cd "$OUT" && "$BIN" --scene-name=cornell-box --framebuffer-width=32 --framebuffer-height=32 --dataset-dir="$DATASETS" \
     --max-threads=1 --stack-size=65536 "$@" --kernel-path="$ROOT/src/trax-kernel/riscv/denoiser" > run.log 2>&1 )

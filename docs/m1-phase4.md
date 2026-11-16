@@ -55,7 +55,7 @@
 一个 Swin block 的骨架，不含注意力和 MLP。
 
 - [x] 取工作项：`i = fchthrd()`，`i % 32 != 0` 的跳过，窗口编号是 `i / 32`（让窗口分散到各 TM，见规格）。实测 16 个窗口落在 16 个 TM 上，256 个窗口时 128 个 TM 各 2 个
-- [ ] 窗口编号 → 96 个 key 的坐标（含一圈边框、图像边缘镜像）
+- [x] 窗口编号 → 96 个 key 的坐标（含一圈边框、图像边缘镜像）
 - [ ] 从 arena 读 96 个 token（每个 C 个 float）到栈上
 - [ ] RMS 归一化（rsqrt 用 `fsqrt` + `fdiv`）
 - [ ] 把 64 个 token 写回 arena
@@ -138,7 +138,7 @@
 
 ## 验收方式
 
-kernel 最后一遍把每个 token 的若干通道打包写进 framebuffer，原生（`std::thread` 多线程）和模拟各出一张 PNG 逐像素比较。做法同 Phase 3 的 `barrier-test`。
+kernel 最后一遍把每个 token 的若干通道打包写进 framebuffer，原生（`std::thread` 多线程）和模拟各出一张 PNG，把像素还原成 float 后带容差比较。不要求逐位相同：kernel 用 `-Ofast` 编译，两边的编译器可以各自调整浮点运算的顺序。整数结果（坐标、计数）仍要求完全相等。
 
 ## 不在 Phase 4 范围内
 
