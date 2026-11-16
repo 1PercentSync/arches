@@ -83,7 +83,7 @@ public:
 		set_param("bvh-merging", 0);
 		set_param("pt-regs", 0); //0: count them in the kernel binary
 
-		//Synthetic denoiser: the token grid, floats per token and runs of the block
+		//Synthetic denoiser
 		set_param("den-width", 32);
 		set_param("den-height", 32);
 		set_param("den-channels", 32);
@@ -118,7 +118,7 @@ public:
 		}
 		set_param("scene-id", scene_id);
 
-		//The denoiser works on 8x8 token windows and its MLP has channels / 8 branches
+		//8x8 token windows, channels / 8 MLP branches
 		if(get_int("den-width") < 8 || get_int("den-width") % 8 || get_int("den-height") < 8 || get_int("den-height") % 8 ||
 			get_int("den-channels") < 8 || get_int("den-channels") % 8 || get_int("den-passes") < 1)
 		{
@@ -136,18 +136,16 @@ public:
 	float get_float(const std::string& key) const { return find(key, Param::FLOAT)->second.f; }
 	std::string get_string(const std::string& key) const { return find(key, Param::STRING)->second.s; }
 
-	//Fills the denoiser block configuration of a kernel's arguments. The simulator and the native kernel both go
-	//through here, so they run the same block. Heads follow DLSS RR's levels: 32/64 channels 2, 96/128 4, 160 8.
-	//The passes ping-pong between two token regions, which is only correct once the barrier invalidates caches.
+	//Denoiser fields of the kernel arguments, shared by the simulator and the native kernel
 	template <typename KernelArgs>
 	void get_denoiser_config(KernelArgs& args) const
 	{
 		args.den_width = get_int("den-width");
 		args.den_height = get_int("den-height");
 		args.den_channels = get_int("den-channels");
-		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8;
+		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8; //as DLSS RR's levels
 		args.den_passes = get_int("den-passes");
-		args.den_regions = 2;
+		args.den_regions = 2; //correct only once the barrier invalidates caches
 	}
 
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }
