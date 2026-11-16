@@ -17,14 +17,18 @@ HEADERS := $(wildcard *.hpp) $(wildcard ../../include/rtm/*.hpp)
 all: riscv riscv-dissasm
 
 # "riscv" is also the output directory, so the real targets are the files inside it.
-riscv: riscv/kernel
+riscv: riscv/kernel riscv/denoiser
 
-riscv-dissasm: riscv/kernel.dump
+riscv-dissasm: riscv/kernel.dump riscv/denoiser.dump
 
 riscv/kernel: main.cpp $(HEADERS)
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include ./main.cpp -o $@
 
-riscv/kernel.dump: riscv/kernel
+# The synthetic denoiser on its own.
+riscv/denoiser: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_DENOISER=1 -I ../../include ./main.cpp -o $@
+
+riscv/%.dump: riscv/%
 	$(RISCV_OBJDUMP) -d -x $< > $@
 
 # Test kernel for the thrdid instruction (not part of `all`, not checked in).

@@ -3,6 +3,7 @@
 #include "include.hpp"
 #include "intersect.hpp"
 #include "custom-instr.hpp"
+#include "denoiser.hpp"
 
 #ifndef __riscv
 #include "sim-config.hpp"
@@ -242,6 +243,8 @@ int main()
 	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_STACK
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_DENOISER
+	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif
@@ -401,6 +404,8 @@ int main(int argc, char* argv[])
 	auto entry = barrier_test;
 #elif TRAX_KERNEL_TEST_DEN_ARGS
 	auto entry = den_args_test;
+#elif TRAX_KERNEL_DENOISER
+	auto entry = denoiser;
 #else
 	auto entry = kernel;
 #endif

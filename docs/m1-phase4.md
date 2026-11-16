@@ -2,7 +2,7 @@
 
 模仿 DLSS RR 的 Swin stage 访存形状。标量 f32，随机权重，所有参数（通道数 C、网格大小、层数、头数、MLP 分支数）可配。单独跑通并确认访存统计合理。
 
-**独立 kernel**：和 PT kernel 分开，用 `#if TRAX_KERNEL_TEST_DENOISER` 选入口，makefile 加 `riscv/denoiser-test` target。做法同 `thrdid-test` 和 `barrier-test`。与 PT 合并是 Phase 5 的事。
+**独立 kernel**：和 PT kernel 分开，代码在 `src/trax-kernel/denoiser.hpp`，用编译开关 `TRAX_KERNEL_DENOISER` 选入口，`make riscv/denoiser` 编译，`scripts/m1/phase4-denoiser.sh` 运行。和 PT kernel 一样，`make` 默认会编它，二进制和反汇编提交在 `riscv/` 下。与 PT 合并是 Phase 5 的事。
 
 参考实现：`~/references/d4r/engine/rr/` 下的 `enc1_ref.py`（通用 Swin block）和 `swin_ref.py`（多层泛化）。
 
