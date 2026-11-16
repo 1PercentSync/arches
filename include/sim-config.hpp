@@ -82,6 +82,8 @@ public:
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
 		set_param("pt-regs", 0); //0: count them in the kernel binary
+		set_param("stack-size", 0); //0: the hardware preset's bytes of stack per thread
+		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
 
 		//Synthetic denoiser
 		set_param("den-width", 32);

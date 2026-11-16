@@ -503,6 +503,15 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	UnitL1Cache::PowerConfig l1d_power_config;
 #endif
 
+	if(sim_config.get_int("stack-size") > 0) stack_size = sim_config.get_int("stack-size");
+	if(sim_config.get_int("max-threads") > 0) max_threads_per_tp = sim_config.get_int("max-threads");
+	//The TP masks stack addresses, keeps the stack in the top 1 MiB and has 4-bit thread ids
+	if((stack_size & (stack_size - 1)) || stack_size > (1 << 20) || max_threads_per_tp > 16)
+	{
+		printf("Error: stack-size must be a power of two up to 1048576, max-threads at most 16\n");
+		exit(1);
+	}
+
 	ELF elf(sim_config.get_string("kernel-path"));
 
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM0] = "FCHTHRD";
