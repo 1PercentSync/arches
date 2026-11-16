@@ -45,14 +45,32 @@ struct TRaXKernelArgs
 	//Path tracing: 0 traces only the camera ray, N continues each path for up to N more segments.
 	uint32_t max_bounces;
 
-	//Synthetic denoiser: one Swin block run den_passes times over a grid of tokens.
-	//Appended after the path tracing fields so their offsets, and kernels built before this, stay valid.
-	uint32_t den_width;    //token grid in tokens, multiples of the 8x8 window
+	//Synthetic denoiser: one Swin block run den_passes times over a token grid
+	uint32_t den_width;    //in tokens, multiple of 8
 	uint32_t den_height;
-	uint32_t den_channels; //C: floats per token
-	uint32_t den_heads;    //attention heads, 32 wide each; the MLP has C / 8 branches of C -> 32 -> C
-	uint32_t den_passes;   //runs of the block, a barrier after each
-	uint32_t den_regions;  //token regions: pass p reads region p % den_regions and writes region (p + 1) % den_regions
-	float* den_tokens;     //den_regions regions of [den_height][den_width][den_channels], back to back
-	float* den_weights;    //den_passes weight sets back to back, each in the order the block reads it; pass p reads set p
+	uint32_t den_channels; //floats per token
+	uint32_t den_heads;
+	uint32_t den_passes;
+	uint32_t den_regions;  //pass p reads region p % den_regions and writes the next one
+	float* den_tokens;     //den_regions x [height][width][channels]
+	float* den_weights;    //one set per pass
 };
+
+//Floats in one weight set: norms 4C, per head three C x 32 projections and a 64 x 96 bias, per MLP branch two C x 32 matrices and a bias
+inline uint32_t den_weight_count(uint32_t channels, uint32_t heads)
+{
+	return 4 * channels + heads * (3 * channels * 32 + 64 * 96) + (channels / 8) * (2 * channels * 32 + 32);
+}
+
+#ifndef __riscv
+//Initial tokens and weights, the same for the simulator and the native kernel
+inline void generate_denoiser_buffers(const TRaXKernelArgs& args, std::vector<float>& tokens, std::vector<float>& weights)
+{
+	tokens.resize((size_t)args.den_regions * args.den_height * args.den_width * args.den_channels);
+	weights.resize((size_t)args.den_passes * den_weight_count(args.den_channels, args.den_heads));
+
+	rtm::RNG rng(0);
+	for(float& f : tokens) f = rng.randf() * 2.0f - 1.0f;
+	for(float& f : weights) f = rng.randf() * 2.0f - 1.0f;
+}
+#endif

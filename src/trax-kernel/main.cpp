@@ -347,6 +347,11 @@ int main(int argc, char* argv[])
 	args.material_indices = mesh.material_indices.data();
 	args.materials = mesh.materials.data();
 
+	std::vector<float> den_tokens, den_weights;
+	generate_denoiser_buffers(args, den_tokens, den_weights);
+	args.den_tokens = den_tokens.data();
+	args.den_weights = den_weights.data();
+
 	printf("\nStarting Traversal\n");
 	auto start = std::chrono::high_resolution_clock::now();
 

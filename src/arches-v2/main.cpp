@@ -237,6 +237,12 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 		mesh.materials[i].albedo_texture.texels = nullptr;  // to not free device memory textures
 
+	//Synthetic denoiser, last so the path tracer's buffers keep their addresses
+	std::vector<float> den_tokens, den_weights;
+	generate_denoiser_buffers(args, den_tokens, den_weights);
+	args.den_tokens = write_vector(drams, xbar, 256, den_tokens, heap_address);
+	args.den_weights = write_vector(drams, xbar, 256, den_weights, heap_address);
+
 	size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
 	write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp);
 	return args;
