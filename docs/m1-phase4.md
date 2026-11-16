@@ -27,7 +27,7 @@
 ### 4.2 主机侧缓冲区和参数
 
 - [x] `TRaXKernelArgs` 加 token 区域指针、权重指针、block 配置（C、头数、网格宽高、遍数、区域数）；MLP 分支数不设字段，kernel 里用 C/8
-- [ ] `main.cpp` 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-passes`）；头数由模拟器按 C 查表填（32/64 → 2，96/128 → 4，160 → 8）
+- [x] 加命令行参数（`--den-channels`、`--den-width`、`--den-height`、`--den-passes`，定义在 `include/sim-config.hpp`，模拟器和原生程序共用）；头数按 C 查表填（32/64 → 2，96/128 → 4，160 → 8）；区域数固定填 2
 - [ ] `initilize_buffers` 分配 token 区域和权重缓冲（每一遍一套权重），填随机 float
 - [ ] 缩 DRAM partition（`dram_config.size`）
 - [ ] 写一个最小测试 kernel：从 arena 和权重各读一个值写进 framebuffer，原生和模拟一致

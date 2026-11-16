@@ -231,6 +231,7 @@ int main(int argc, char* argv[])
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	args.max_bounces = sim_config.get_int("bounces");
+	sim_config.get_denoiser_config(args);
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));

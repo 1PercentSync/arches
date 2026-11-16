@@ -45,7 +45,7 @@ struct TRaXKernelArgs
 	//Path tracing: 0 traces only the camera ray, N continues each path for up to N more segments.
 	uint32_t max_bounces;
 
-	//Synthetic denoiser (docs/m1-phase4.md): one Swin block run den_passes times over a grid of tokens.
+	//Synthetic denoiser: one Swin block run den_passes times over a grid of tokens.
 	//Appended after the path tracing fields so their offsets, and kernels built before this, stay valid.
 	uint32_t den_width;    //token grid in tokens, multiples of the 8x8 window
 	uint32_t den_height;
