@@ -39,5 +39,10 @@ riscv/barrier-test: main.cpp $(HEADERS)
 riscv/den-args-test: main.cpp $(HEADERS)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_DEN_ARGS=1 -I ../../include ./main.cpp -o $@
 
+# Test kernel for the thread stack, using STACK_TEST_BYTES of it (not part of `all`, not checked in).
+STACK_TEST_BYTES ?= 49152
+riscv/stack-test: main.cpp $(HEADERS)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_STACK=$(STACK_TEST_BYTES) -I ../../include ./main.cpp -o $@
+
 clean:
 	rm -f riscv/*

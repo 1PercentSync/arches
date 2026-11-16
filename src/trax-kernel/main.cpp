@@ -215,6 +215,22 @@ inline static void den_args_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_STACK
+//Built by `make riscv/stack-test`: fills TRAX_KERNEL_TEST_STACK bytes of stack and stores how many words read back intact
+inline static void stack_test(const TRaXKernelArgs& args)
+{
+	constexpr uint32_t WORDS = TRAX_KERNEL_TEST_STACK / 4;
+	volatile uint32_t words[WORDS];
+	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	{
+		for(uint32_t i = 0; i < WORDS; ++i) words[i] = index * 0x9e3779b1u + i;
+		uint32_t intact = 0;
+		for(uint32_t i = 0; i < WORDS; ++i) intact += words[i] == index * 0x9e3779b1u + i;
+		args.framebuffer[index] = intact;
+	}
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
@@ -224,6 +240,8 @@ int main()
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_DEN_ARGS
 	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_STACK
+	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif

@@ -427,3 +427,4 @@ ext/
 src/trax-kernel/riscv/thrdid-test
 src/trax-kernel/riscv/barrier-test
 src/trax-kernel/riscv/den-args-test
+src/trax-kernel/riscv/stack-test
