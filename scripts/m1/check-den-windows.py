@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Check the denoiser's normalised key tokens for every window.
+"""Check the denoiser's output tokens.
 
-While the rest of the block is a placeholder, pixel w holds as a float the sum over window w's 96 x C normalised
-key floats of value * (position + 1). The keys are the window's 64 tokens row by row, then the 8 above, below,
-left and right, mirrored at the grid edge; each is scaled by 1 / sqrt(sum of squares + 2^-13) and a gain per
-channel. The expected sums come from regenerating the simulator's initial tokens and weights.
+The framebuffer holds the output region, one float per pixel, as far as it fits. While the block stops after
+the key norm, every output token is its input token scaled by 1 / sqrt(sum of squares + 2^-13) and a gain per
+channel. The expected values come from regenerating the simulator's initial tokens and weights.
 
     check-den-windows.py arches-out.png run.log
 """
@@ -14,7 +13,7 @@ from PIL import Image
 REGIONS = 2 #token regions the simulator allocates
 
 im = Image.open(sys.argv[1]).convert("RGBA").transpose(Image.Transpose.FLIP_TOP_BOTTOM) #written bottom row first
-pixels = [bytes(p) for p in im.getdata()]
+pixels = im.tobytes()
 log = open(sys.argv[2], errors="replace").read()
 width, height, channels = (int(re.search(rf"^den-{d}: (\d+)", log, re.M).group(1)) for d in ("width", "height", "channels"))
 
@@ -30,32 +29,21 @@ def initial_floats(n):
         state = (1664525 * state + 1013904223) & 0xffffffff
     return out
 
-def mirror(c, n):
-    return min(abs(c), 2 * n - 2 - abs(c))
-
 grid = width * height * channels
 floats = initial_floats(REGIONS * grid + channels)
 tokens, gain = floats[:grid], floats[REGIONS * grid:] #region 0 is the first pass's input, the weights follow the tokens
-windows, wrong = 0, 0
-for y0 in range(0, height, 8):
-    for x0 in range(0, width, 8):
-        keys = [(x, y) for y in range(y0, y0 + 8) for x in range(x0, x0 + 8)]
-        keys += [(x, y0 - 1) for x in range(x0, x0 + 8)] + [(x, y0 + 8) for x in range(x0, x0 + 8)]
-        keys += [(x0 - 1, y) for y in range(y0, y0 + 8)] + [(x0 + 8, y) for y in range(y0, y0 + 8)]
-        expected, scale = 0.0, 0.0
-        for k, (x, y) in enumerate(keys):
-            base = (mirror(y, height) * width + mirror(x, width)) * channels
-            key = tokens[base:base + channels]
-            norm = 1.0 / math.sqrt(2.0**-13 + sum(v * v for v in key))
-            for c in range(channels):
-                term = key[c] * norm * gain[c] * (k * channels + c + 1)
-                expected += term; scale += abs(term)
-        got = struct.unpack("<f", pixels[windows])[0]
-        wrong += not abs(got - expected) <= 1e-5 * scale #float32 arithmetic in another order
-        windows += 1
+checked = min(grid, len(pixels) // 4)
+got = struct.unpack(f"<{checked}f", pixels[:4 * checked])
+wrong = 0
+for t in range(0, checked, channels):
+    token = tokens[t:t + channels]
+    norm = 1.0 / math.sqrt(2.0**-13 + sum(v * v for v in token))
+    for c in range(min(channels, checked - t)):
+        expected = token[c] * norm * gain[c]
+        wrong += not abs(got[t + c] - expected) <= 1e-5 + 1e-4 * abs(expected) #float32 arithmetic in another order
 
-written_past = sum(p != b"\0\0\0\0" for p in pixels[windows:])
-print(f"windows {windows}, wrong sums {wrong}, pixels written past them {written_past}")
-ok = len(pixels) >= windows and wrong == 0 and written_past == 0
+written_past = sum(b != 0 for b in pixels[4 * checked:])
+print(f"output floats {grid}, checked {checked}, wrong {wrong}, bytes written past them {written_past}")
+ok = checked > 0 and wrong == 0 and written_past == 0
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

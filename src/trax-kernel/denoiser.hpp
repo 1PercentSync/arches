@@ -55,12 +55,13 @@ inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_
 		for(uint32_t c = 0; c < C; ++c) key[c] *= scale * gain[c];
 	}
 
-	float checksum = 0.0f; //placeholder for the rest of the block: a position-weighted sum of the normalised keys
-	for(uint32_t i = 0; i < 96 * C; ++i)
-		checksum += keys[i] * (float)(i + 1);
-	uint32_t bits;
-	__builtin_memcpy(&bits, &checksum, sizeof(bits));
-	args.framebuffer[window] = bits;
+	//The window's 64 tokens go to the pass's output region
+	float* out = args.den_tokens + ((pass + 1) % args.den_regions) * width * height * C;
+	for(uint32_t t = 0; t < 64; ++t)
+	{
+		float* token = out + ((y0 + t / 8) * width + x0 + t % 8) * C;
+		for(uint32_t c = 0; c < C; ++c) token[c] = keys[t * C + c];
+	}
 }
 
 //Synthetic denoiser: one Swin block over every 8x8 token window, den_passes times, a barrier after each pass
@@ -77,4 +78,10 @@ inline static void denoiser(const TRaXKernelArgs& args)
 		}
 		barrier();
 	}
+
+	//For checking: the last pass's output goes to the framebuffer, one float per pixel, as far as it fits
+	const uint32_t num_floats = args.den_width * args.den_height * args.den_channels;
+	const uint32_t* result = (const uint32_t*)(args.den_tokens + (args.den_passes % args.den_regions) * num_floats);
+	for(uint32_t index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+		if(index < num_floats) args.framebuffer[index] = result[index];
 }

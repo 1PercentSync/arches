@@ -58,7 +58,7 @@
 - [x] 窗口编号 → 96 个 key 的坐标（含一圈边框、图像边缘镜像）
 - [x] 从 token 区域读 96 个 key（每个 C 个 float）到栈上，一次 8 个 float（一个 sector）
 - [x] RMS 归一化（rsqrt 用 `fsqrt` + `fdiv`），增益是权重集最前面的 C 个 float
-- [ ] 把 64 个 token 写回 arena
+- [x] 把 64 个 token 写到输出区域；全部遍跑完后把输出区域逐个 float 拷进 framebuffer 供检查
 - [ ] 验证：原生和模拟的输出一致；load/store 次数等于 4.1 的预期
 
 ### 4.5 注意力
