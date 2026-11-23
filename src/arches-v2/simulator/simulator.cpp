@@ -1,5 +1,6 @@
 #include "simulator.hpp"
 
+#include "parallel-layout.hpp"
 #include "units/unit-base.hpp"
 
 namespace Arches {
@@ -72,6 +73,16 @@ void Simulator::execute(uint delta, std::function<void()> interval_logger)
 				_units[i]->clock_fall();
 			UNIT_LOOP_END
 
+			if(track_parallel_issue)
+			{
+				//Both unit passes have joined. Count each role at most once this cycle.
+				const auto issued = parallel_issue_mask.exchange(0, std::memory_order_relaxed);
+				const bool pt = issued & static_cast<uint32_t>(ParallelIssueRole::PT);
+				const bool denoiser = issued & static_cast<uint32_t>(ParallelIssueRole::Denoiser);
+				parallel_issue_cycles.pt += pt;
+				parallel_issue_cycles.denoiser += denoiser;
+				parallel_issue_cycles.overlap += pt && denoiser;
+			}
 			current_cycle++;
             service_barrier_observer();
 			if(delta != 0 && current_cycle % delta == 0)

@@ -7,6 +7,13 @@ enum class ParallelSplit : uint32_t
 	ByThread
 };
 
+enum class ParallelIssueRole : uint32_t
+{
+	Inactive = 0,
+	PT = 1,
+	Denoiser = 2
+};
+
 struct ParallelWorker
 {
 	bool is_pt;

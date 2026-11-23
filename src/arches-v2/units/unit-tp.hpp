@@ -7,6 +7,7 @@
 #include "unit-sfu.hpp"
 
 #include "isa/riscv.hpp"
+#include "parallel-layout.hpp"
 
 #include "util/bit-manipulation.hpp"
 
@@ -51,6 +52,7 @@ protected:
 
 		bool halted{false};
 		bool barrier_waiting{false}; //whole-thread wait, independent of the destination register
+		ParallelIssueRole parallel_issue_role{ParallelIssueRole::Inactive};
 
 		struct IBuffer
 		{

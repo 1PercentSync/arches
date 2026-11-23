@@ -263,6 +263,13 @@ inline static void stack_test(const TRaXKernelArgs& args)
 #endif
 
 #if TRAX_KERNEL_PARALLEL
+template<ParallelIssueRole role>
+inline static void mark_parallel_issue()
+{
+	//Custom-0, funct3 7. The marker itself is excluded from the issue counters.
+	asm volatile(".insn i 0x0b, 7, x0, x0, %0" : : "i"(static_cast<uint32_t>(role)) : "memory");
+}
+
 inline static void parallel_kernel(const TRaXKernelArgs& args)
 {
 	const uint32_t frames = args.parallel_frames;
@@ -277,19 +284,23 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 	//Start with PT alone, then overlap PT(r) with denoising(r-1), and finish with denoising alone.
 	for(uint32_t round = 0; round <= frames; ++round)
 	{
-		if(worker.is_pt && round < frames)
+		if(worker.is_pt && round < frames && work.first < args.framebuffer_size)
 		{
 			uint32_t* framebuffer = (round & 1u) ? args.parallel_framebuffer_alt : args.framebuffer;
+			mark_parallel_issue<ParallelIssueRole::PT>();
 			for(uint32_t pixel = work.first; pixel < args.framebuffer_size; pixel += work.stride)
 				trace_pixel(args, framebuffer, pixel);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
-		if(!worker.is_pt && round > 0)
+		if(!worker.is_pt && round > 0 && work.first < windows)
 		{
 			const uint32_t frame = round - 1u;
 			float* output = (frame & 1u) ? args.parallel_den_output_alt : args.den_tokens + num_floats;
 			const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, output};
+			mark_parallel_issue<ParallelIssueRole::Denoiser>();
 			for(uint32_t window = work.first; window < windows; window += work.stride)
 				den_window(args, buffers, window);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
 		//Even idle threads take part so both groups finish before the next round reuses a slot.
 		barrier();

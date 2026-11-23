@@ -29,6 +29,13 @@ public:
 	//none of which count as executing. Track them separately so the simulation does not end before they reach DRAM.
 	std::atomic_uint stores_in_flight{0};
 	cycles_t current_cycle{0};
+	struct ParallelIssueCycles
+	{
+		cycles_t pt{}, denoiser{}, overlap{};
+	};
+	bool track_parallel_issue{false};
+	std::atomic_uint parallel_issue_mask{0};
+	ParallelIssueCycles parallel_issue_cycles;
     std::function<cycles_t(uint32_t)> barrier_observer;
     std::atomic_uint boundary_request{0}, boundary_done{0};
     uint32_t boundary_active{0};

@@ -49,6 +49,7 @@ void UnitTP::reset()
 		thread.i_buffer.paddr = 0;
 		thread.halted = false;
 		thread.barrier_waiting = false;
+		thread.parallel_issue_role = ParallelIssueRole::Inactive;
 
 		for(uint i = 0; i < 32; ++i)
 		{
@@ -346,6 +347,20 @@ void UnitTP::clock_fall()
 	}
 
 	_log_instruction_issue(thread_id);
+	if(simulator->track_parallel_issue)
+	{
+		if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM6)
+		{
+			thread.parallel_issue_role = static_cast<ParallelIssueRole>(thread.instr.i.imm_11_0);
+		}
+		else if(thread.parallel_issue_role != ParallelIssueRole::Inactive)
+		{
+			const auto role = static_cast<uint32_t>(thread.parallel_issue_role);
+			auto& mask = simulator->parallel_issue_mask;
+			if(!(mask.load(std::memory_order_relaxed) & role))
+				mask.fetch_or(role, std::memory_order_relaxed);
+		}
+	}
 	ISA::RISCV::ExecutionItem exec_item = {thread.pc, &thread.int_regs, &thread.float_regs, _tm_index, _tp_index, thread_id};
 
 	//Execute
