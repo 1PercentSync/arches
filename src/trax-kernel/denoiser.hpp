@@ -47,13 +47,19 @@ inline static void den_dots(float* out, const float* a, uint32_t M, const float*
 		}
 }
 
+struct DenoiserPassBuffers
+{
+	const float* input;
+	const float* weights;
+	float* output;
+};
+
 //The block on one window, reading the pass's input region and weight set.
 //Weight set, in reading order: the key norm's gain [C], the query/key and the value projections [32][C] each
-inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_t window)
+inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers, uint32_t window)
 {
 	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
-	const float* in = args.den_tokens + (pass % args.den_regions) * width * height * C;
-	const float* weights = args.den_weights + pass * den_weight_count(C, args.den_heads);
+	const float* weights = buffers.weights;
 	const int32_t x0 = 8 * (window % (width / 8)), y0 = 8 * (window / (width / 8));
 
 #ifdef _MSC_VER
@@ -62,7 +68,7 @@ inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_
 	float keys[96 * C];
 #endif
 	for(uint32_t k = 0; k < 96; ++k)
-		den_load(keys + k * C, in + den_key_token(k, x0, y0, width, height) * C, C);
+		den_load(keys + k * C, buffers.input + den_key_token(k, x0, y0, width, height) * C, C);
 
 	//RMS norm of every key, times a gain per channel
 #ifdef _MSC_VER
@@ -97,37 +103,41 @@ inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_
 	den_dots(v, keys, 96, projection, 32, C);
 
 	//The window's 64 tokens go to the pass's output region
-	float* out = args.den_tokens + ((pass + 1) % args.den_regions) * width * height * C;
 	for(uint32_t t = 0; t < 64; ++t)
 	{
-		float* token = out + ((y0 + t / 8) * width + x0 + t % 8) * C;
+		float* token = buffers.output + ((y0 + t / 8) * width + x0 + t % 8) * C;
 		for(uint32_t c = 0; c < C; ++c) token[c] = keys[t * C + c] + qk[t * 32 + c % 32] - v[t * 32 + c % 32]; //the projections stand in for the rest of the block
 	}
 }
 
 //Process one pass, with synchronization and output validation handled by the caller.
-inline static void denoiser_pass(const TRaXKernelArgs& args, uint32_t pass)
+inline static void denoiser_pass(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers)
 {
 	const uint32_t num_windows = (args.den_width / 8) * (args.den_height / 8);
 	//fchthrd hands a TM 32 indices at a time, so one window per 32 indices spreads the windows over the TMs
 	for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
 	{
 		if(index % 32) continue;
-		den_window(args, pass, index / 32);
+		den_window(args, buffers, index / 32);
 	}
 }
 
 //Standalone denoiser with a barrier after each pass and framebuffer output for validation.
 inline static void denoiser(const TRaXKernelArgs& args)
 {
+	const size_t num_floats = size_t(args.den_width) * args.den_height * args.den_channels;
+	const size_t weights_per_pass = den_weight_count(args.den_channels, args.den_heads);
 	for(uint32_t pass = 0; pass < args.den_passes; ++pass)
 	{
-		denoiser_pass(args, pass);
+		denoiser_pass(args, {
+			args.den_tokens + (pass % args.den_regions) * num_floats,
+			args.den_weights + pass * weights_per_pass,
+			args.den_tokens + ((pass + 1) % args.den_regions) * num_floats
+		});
 		barrier();
 	}
 
 	//For checking: the last pass's output goes to the framebuffer, one float per pixel, as far as it fits
-	const uint32_t num_floats = args.den_width * args.den_height * args.den_channels;
 	const uint32_t* result = (const uint32_t*)(args.den_tokens + (args.den_passes % args.den_regions) * num_floats);
 	for(uint32_t index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
 		if(index < num_floats) args.framebuffer[index] = result[index];

@@ -8,6 +8,8 @@
 #include "units/unit-texture.hpp"
 #include "rr-e-host.hpp"
 
+#include <sstream>
+
 namespace Arches {
 
 namespace ISA {
@@ -201,6 +203,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	args.max_bounces = sim_config.get_int("bounces");
 	sim_config.get_denoiser_config(args);
 	args.serial_frames = static_cast<uint32_t>(sim_config.get_int("serial-frames"));
+	args.serial_pt_only = static_cast<uint32_t>(sim_config.get_int("serial-pt-only"));
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
 	args.camera = sim_config.camera;
@@ -765,6 +768,95 @@ static void run_sim_trax(SimulationConfig& sim_config)
         };
     }
 
+	struct CacheCounts
+	{
+		uint64_t hits{}, half_misses{}, misses{};
+	};
+	const bool serial_stats = sim_config.get_int("serial-stats") != 0;
+	uint32_t serial_boundaries = 0;
+	if(serial_stats)
+	{
+		simulator.barrier_observer = [&kernel_args, &simulator, &serial_boundaries, core_clock,
+			&drams, &dram_log, &l1ds, &l1d_log, &l2s, &l2_log, &rtcs, &rtc_log,
+			previous_cycle = cycles_t{}, previous_dram = UnitDRAM::Log{},
+			previous_l1 = CacheCounts{}, previous_l2 = CacheCounts{},
+			previous_rays = uint64_t{}](uint32_t generation) mutable -> cycles_t
+		{
+			if(generation != serial_boundaries + 1 || generation > 2u * kernel_args.serial_frames)
+				throw std::runtime_error("Unexpected barrier generation in serial run");
+
+			//The interval logger moves counters into master logs and zeros the unit logs.
+			//Sum both to read the cumulative counters without resetting either.
+			const auto cumulative = [](auto total, const auto& units)
+			{
+				for(const auto* unit : units) total.accumulate(unit->log);
+				return total;
+			};
+			const auto dram = cumulative(dram_log, drams);
+			const auto cache_counts = [](const Units::UnitCache::Log& master, const auto& units)
+			{
+				CacheCounts total{master.hits, master.half_misses, master.misses};
+				for(const auto* unit : units)
+				{
+					total.hits += unit->log.hits;
+					total.half_misses += unit->log.half_misses;
+					total.misses += unit->log.misses;
+				}
+				return total;
+			};
+			const auto l1 = cache_counts(l1d_log, l1ds);
+			const auto l2 = cache_counts(l2_log, l2s);
+			const uint64_t rays = cumulative(rtc_log, rtcs).rays;
+			const cycles_t end_cycle = simulator.current_cycle;
+			const cycles_t elapsed = end_cycle - previous_cycle;
+
+			const bool pt_phase = generation % 2 != 0;
+			const bool pt_only = kernel_args.serial_pt_only != 0;
+			const bool den_phase = !pt_phase && !pt_only;
+			const auto* phase = pt_phase ? "pt" : den_phase ? "denoiser" : "idle";
+			const uint64_t pixels = pt_phase ? kernel_args.framebuffer_size : 0;
+			const uint64_t windows = den_phase ? uint64_t(kernel_args.den_width / 8) * (kernel_args.den_height / 8) : 0;
+			const uint64_t stores = dram.stores - previous_dram.stores;
+			const uint64_t read_bytes = dram.bytes_read - previous_dram.bytes_read;
+			const uint64_t write_bytes = dram.bytes_written - previous_dram.bytes_written;
+			const uint64_t expected_stores = pixels + windows * 64 * kernel_args.den_channels;
+			if(stores != expected_stores || write_bytes != expected_stores * sizeof(float))
+				throw std::runtime_error(std::string("Unexpected DRAM write count in serial ") + phase +
+					" phase: expected " + std::to_string(expected_stores) + ", observed " + std::to_string(stores));
+
+			const double bytes_to_gbps = elapsed > 0 ? core_clock / (1e9 * elapsed) : 0.0;
+			std::ostringstream row;
+			row << "Serial phase: mode=" << (pt_only ? "pt-only" : "mixed")
+				<< " frame=" << (generation - 1) / 2 << " phase=" << phase
+				<< " start_cycle=" << previous_cycle << " end_cycle=" << end_cycle << " cycles=" << elapsed
+				<< " pixels=" << pixels << " windows=" << windows << " rt_rays=" << rays - previous_rays
+				<< " dram_stores=" << stores << " dram_read_bytes=" << read_bytes << " dram_write_bytes=" << write_bytes
+				<< " dram_read_gbps=" << read_bytes * bytes_to_gbps << " dram_write_gbps=" << write_bytes * bytes_to_gbps;
+			const auto append_cache = [&](const char* prefix, const auto& now, const auto& before)
+			{
+				const auto hits = now.hits - before.hits;
+				const auto half_misses = now.half_misses - before.half_misses;
+				const auto misses = now.misses - before.misses;
+				const auto total = hits + half_misses + misses;
+				row << " " << prefix << "_hits=" << hits << " " << prefix << "_half_misses=" << half_misses
+					<< " " << prefix << "_misses=" << misses << " " << prefix << "_hit_rate=";
+				if(total) row << double(hits) / total;
+				else row << "NA";
+			};
+			append_cache("l1", l1, previous_l1);
+			append_cache("l2", l2, previous_l2);
+			std::cout << row.str() << '\n';
+
+			previous_cycle = end_cycle;
+			previous_dram = dram;
+			previous_l1 = l1;
+			previous_l2 = l2;
+			previous_rays = rays;
+			++serial_boundaries;
+			return 0; //No modeled time for host-side statistics.
+		};
+	}
+
 	auto start = std::chrono::high_resolution_clock::now();
 	simulator.execute(delta, [&]() -> void
 	{
@@ -805,6 +897,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	});
 
 	auto stop = std::chrono::high_resolution_clock::now();
+	if(serial_stats && serial_boundaries != 2u * kernel_args.serial_frames)
+		throw std::runtime_error("Serial statistics require the riscv/serial ELF and two barriers per frame");
 
 	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));

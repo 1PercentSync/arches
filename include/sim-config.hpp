@@ -99,6 +99,8 @@ public:
 		set_param("den-channels", 32);
 		set_param("den-passes", 1);
 		set_param("serial-frames", 2);
+		set_param("serial-pt-only", 0);
+		set_param("serial-stats", 0);
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -141,6 +143,19 @@ public:
 			exit(1);
 		}
 
+		const int serial_pt_only = get_int("serial-pt-only");
+		const int serial_stats = get_int("serial-stats");
+		if(serial_pt_only < 0 || serial_pt_only > 1 || serial_stats < 0 || serial_stats > 1)
+		{
+			printf("Error: serial-pt-only and serial-stats must be 0 or 1\n");
+			exit(1);
+		}
+		if(get_string("workload") == "rr-e-core" && (serial_pt_only || serial_stats))
+		{
+			printf("Error: serial-pt-only and serial-stats are not supported for rr-e-core\n");
+			exit(1);
+		}
+
 		//8x8 token windows, channels / 8 MLP branches
 		if(get_int("den-width") < 8 || get_int("den-width") % 8 || get_int("den-height") < 8 || get_int("den-height") % 8 ||
 			get_int("den-channels") < 8 || get_int("den-channels") % 8 || get_int("den-passes") < 1)
@@ -168,7 +183,7 @@ public:
 		args.den_channels = get_int("den-channels");
 		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8; //as DLSS RR's levels
 		args.den_passes = get_int("den-passes");
-		args.den_regions = 2; //correct only once the barrier invalidates caches
+		args.den_regions = 2; //Separate input and output grids. Chained passes require cache coherence.
 	}
 
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }

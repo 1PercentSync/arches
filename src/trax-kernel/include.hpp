@@ -58,6 +58,7 @@ struct TRaXKernelArgs
 
 	RRE::Args rr; //Separate scalar RR workload. Keep the Phase 4 argument layout above intact.
 	uint32_t serial_frames; //Only used by the serial ELF; appended to preserve existing kernel field offsets.
+	uint32_t serial_pt_only; //Skip denoising but keep both barriers per frame.
 };
 
 //Floats in one weight set: norms 4C, per head three C x 32 projections and a 64 x 96 bias, per MLP branch two C x 32 matrices and a bias

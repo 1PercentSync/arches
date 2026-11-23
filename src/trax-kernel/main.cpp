@@ -252,11 +252,16 @@ int main()
 #elif TRAX_KERNEL_SERIAL
 	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
 	const uint32_t frames = args.serial_frames;
+	const bool pt_only = args.serial_pt_only != 0;
+	const size_t num_floats = size_t(args.den_width) * args.den_height * args.den_channels;
+	//Every frame reads the same tokens and weights. The output region is never a kernel input.
+	//Stores bypass the read caches, so draining them at the barrier is enough for this layout.
+	const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, args.den_tokens + num_floats};
 	for(uint32_t frame = 0; frame < frames; ++frame)
 	{
 		kernel(args);
 		barrier();
-		denoiser_pass(args, 0);
+		if(!pt_only) denoiser_pass(args, buffers);
 		barrier();
 	}
 #elif TRAX_KERNEL_DENOISER
