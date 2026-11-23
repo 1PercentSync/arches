@@ -183,6 +183,20 @@ inline static void thrdid_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_PARALLEL_ROLES
+inline static void parallel_role_test(const TRaXKernelArgs& args)
+{
+	const auto& layout = args.parallel_layout;
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id), tp = tp_index(id), slot = thread_index(id);
+	if(tm >= layout.num_tms || tp >= layout.tps_per_tm || slot >= layout.threads_per_tp) return;
+	const auto worker = layout.worker(tm, tp, slot);
+	const uint32_t index = layout.thread_index(tm, tp, slot);
+	//Zero means missing output. The result stores the group rank and the PT bit.
+	args.framebuffer[index] = 1u + 2u * worker.rank + uint32_t(worker.is_pt);
+}
+#endif
+
 #if TRAX_KERNEL_TEST_BARRIER
 //Built by `make riscv/barrier-test`: three work loops separated by two barriers. Each loop reads
 //what another thread wrote in the previous loop, so the result is only right if the barrier waited
@@ -241,6 +255,8 @@ int main()
 {
 #if TRAX_KERNEL_TEST_THRDID
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_PARALLEL_ROLES
+	parallel_role_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_DEN_ARGS
@@ -279,6 +295,12 @@ int main(int argc, char* argv[])
 	//simulator, so a native run and a simulated run are configured identically.
 	Arches::SimulationConfig sim_config;
 	sim_config.parse(argc, argv);
+
+	if(sim_config.get_string("workload") == "parallel-role-test")
+	{
+		fprintf(stderr, "Error: parallel-role-test requires the simulated hardware thread IDs\n");
+		return 1;
+	}
 
     if(sim_config.get_string("workload")=="rr-e-core") {
         try {

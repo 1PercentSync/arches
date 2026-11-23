@@ -101,6 +101,8 @@ public:
 		set_param("serial-frames", 2);
 		set_param("serial-pt-only", 0);
 		set_param("serial-stats", 0);
+		set_param("parallel-split", "tm");
+		set_param("pt-share", 50);
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -118,9 +120,10 @@ public:
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
 
-		if(get_string("workload") != "pt" && get_string("workload") != "rr-e-core")
+		const auto workload = get_string("workload");
+		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test")
 		{
-			printf("Error: workload must be pt or rr-e-core\n");
+			printf("Error: workload must be pt, rr-e-core, or parallel-role-test\n");
 			exit(1);
 		}
 
@@ -150,10 +153,20 @@ public:
 			printf("Error: serial-pt-only and serial-stats must be 0 or 1\n");
 			exit(1);
 		}
-		if(get_string("workload") == "rr-e-core" && (serial_pt_only || serial_stats))
+		if(workload != "pt" && (serial_pt_only || serial_stats))
 		{
-			printf("Error: serial-pt-only and serial-stats are not supported for rr-e-core\n");
+			printf("Error: serial-pt-only and serial-stats require the serial ELF under --workload=pt\n");
 			exit(1);
+		}
+		if(workload == "parallel-role-test")
+		{
+			const auto split = get_string("parallel-split");
+			const int pt_share = get_int("pt-share");
+			if((split != "tm" && split != "thread") || pt_share < 1 || pt_share > 99)
+			{
+				printf("Error: parallel-split must be tm or thread, and pt-share must be 1 through 99\n");
+				exit(1);
+			}
 		}
 
 		//8x8 token windows, channels / 8 MLP branches

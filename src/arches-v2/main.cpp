@@ -167,6 +167,41 @@ typedef Units::UnitCache UnitL1Cache;
 typedef rtm::FTB PrimBlocks;
 typedef Units::TRaX::UnitRTCore<rtm::CWBVH::Node, PrimBlocks> UnitRTCore;
 
+static ParallelLayout make_parallel_layout(const SimulationConfig& config, uint32_t tms, uint32_t tps, uint32_t threads)
+{
+	const auto split = config.get_string("parallel-split") == "tm" ? ParallelSplit::ByTM : ParallelSplit::ByThread;
+	const uint32_t units = split == ParallelSplit::ByTM ? tms : threads;
+	if(units < 2)
+		throw std::invalid_argument(split == ParallelSplit::ByTM ? "TM split requires at least two TMs"
+			: "Thread split requires at least two threads per TP");
+	const uint32_t pt_share = config.get_int("pt-share");
+	const uint32_t pt_units = std::clamp((units * pt_share + 50u) / 100u, 1u, units - 1u);
+	return {tms, tps, threads, split, pt_units};
+}
+
+static void validate_parallel_roles(const ParallelLayout& layout, const uint32_t* results)
+{
+	std::vector<uint8_t> seen_pt(layout.pt_worker_count()), seen_denoiser(layout.denoiser_worker_count());
+	for(uint32_t tm = 0; tm < layout.num_tms; ++tm)
+		for(uint32_t tp = 0; tp < layout.tps_per_tm; ++tp)
+			for(uint32_t slot = 0; slot < layout.threads_per_tp; ++slot)
+			{
+				const uint32_t index = layout.thread_index(tm, tp, slot);
+				const uint32_t value = results[index];
+				if(!value) throw std::runtime_error("Missing role result for worker " + std::to_string(index));
+				const bool is_pt = (value - 1u) % 2u != 0;
+				const uint32_t rank = (value - 1u) / 2u;
+				const auto expected = layout.worker(tm, tp, slot);
+				auto& seen = is_pt ? seen_pt : seen_denoiser;
+				if(is_pt != expected.is_pt || rank != expected.rank || rank >= seen.size() || seen[rank])
+					throw std::runtime_error("Invalid or repeated role result for worker " + std::to_string(index));
+				seen[rank] = 1;
+			}
+	printf("Parallel roles PASS: tms=%u tps_per_tm=%u threads_per_tp=%u pt_units=%u pt_workers=%u denoiser_workers=%u\n",
+		layout.num_tms, layout.tps_per_tm, layout.threads_per_tp, layout.pt_units,
+		layout.pt_worker_count(), layout.denoiser_worker_count());
+}
+
 static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, uint num_tms, uint num_tps, uint num_threads)
 {
 	std::string scene_name = sim_config.get_string("scene-name");
@@ -191,12 +226,26 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
         return args;
     }
 
-	args.framebuffer_width = sim_config.get_int("framebuffer-width");
-	args.framebuffer_height = sim_config.get_int("framebuffer-height");
+	const bool role_test = workload == "parallel-role-test";
+	const int width = sim_config.get_int("framebuffer-width");
+	const int height = sim_config.get_int("framebuffer-height");
+	if(role_test && (width <= 0 || height <= 0 || uint64_t(width) * height > (256ull << 20) / sizeof(uint32_t)))
+		throw std::invalid_argument("Invalid framebuffer dimensions for parallel-role-test");
+	args.framebuffer_width = width;
+	args.framebuffer_height = height;
 	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
 	heap_address = align_to(page_size, heap_address);
 	args.framebuffer = reinterpret_cast<uint32_t*>(heap_address);
 	heap_address += args.framebuffer_size * sizeof(uint32_t);
+	if(role_test)
+	{
+		args.parallel_layout = make_parallel_layout(sim_config, num_tms, num_tps, num_threads);
+		if(args.framebuffer_size < args.parallel_layout.worker_count() || heap_address > (256ull << 20))
+			throw std::invalid_argument("parallel-role-test needs one framebuffer pixel per hardware thread within the readback window");
+		paddr_t args_address = TRAX_KERNEL_ARGS_ADDRESS;
+		write_array(drams, xbar, 256, reinterpret_cast<const uint8_t*>(&args), sizeof(args), args_address);
+		return args;
+	}
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
@@ -526,7 +575,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(stack_override) stack_size = stack_override;
 	if(thread_limit) num_threads = std::min(num_threads, static_cast<uint>(thread_limit));
 
-	const bool run_rr = sim_config.get_string("workload") == "rr-e-core";
+	const auto workload = sim_config.get_string("workload");
+	const bool run_rr = workload == "rr-e-core";
+	const bool run_role_test = workload == "parallel-role-test";
     if(run_rr){
         int tms=sim_config.get_int("rr-sim-tms"),tps=sim_config.get_int("rr-sim-tps");
         if(tms<0||tms>int(num_tms)||tps<0||tps>int(num_tps)||(tps && tps%16))throw std::invalid_argument("RR debug topology requires tms within preset and tps a multiple of 16 within preset");
@@ -684,7 +735,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
 	#if TRAX_USE_RT_CORE
-		if(!run_rr)
+		if(!run_rr && !run_role_test)
 		{
 			rtc_config.num_clients = num_tps;
 			rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
@@ -903,6 +954,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
+	if(run_role_test)
+		validate_parallel_roles(kernel_args.parallel_layout, reinterpret_cast<const uint32_t*>(
+			vec_mem.data() + reinterpret_cast<uintptr_t>(kernel_args.framebuffer)));
+
 	//if(serialize_l2)
 	//	for(uint i = 0; i < num_partitions; ++i)
 	//		l2s[i]->serialize("l2-p" + std::to_string(i) + ".bin");
@@ -992,13 +1047,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else if(!run_rr)  printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(!run_rr && !run_role_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else if(!run_rr)  printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(!run_rr && !run_role_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
@@ -1031,9 +1086,10 @@ int main(int argc, char* argv[])
 
     try
     {
-        if(sim_config.get_string("workload") == "rr-e-core" && sim_config.get_string("kernel-path") == Arches::get_default_kernel_path())
+        const auto workload = sim_config.get_string("workload");
+        if(workload != "pt" && sim_config.get_string("kernel-path") == Arches::get_default_kernel_path())
         {
-            auto path = std::filesystem::path(ARCHES_DEFAULT_KERNEL_PATH).parent_path() / "rr-e-core";
+            auto path = std::filesystem::path(ARCHES_DEFAULT_KERNEL_PATH).parent_path() / workload;
             if(!std::filesystem::exists(path))
                 throw std::invalid_argument("build the requested src/trax-kernel/riscv ELF or pass --kernel-path");
             sim_config.set_param("kernel-path", path.generic_string());
