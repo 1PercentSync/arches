@@ -2,8 +2,6 @@
 """Run and compare the M1 Phase 5 serial workloads."""
 
 import argparse
-import csv
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,11 +10,13 @@ import subprocess
 import sys
 import tempfile
 
+from experiment_io import read_serial_stages, run_logged, sha256, write_csv
+
 
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SOURCE = ROOT / "src" / "trax-kernel"
 RUNTIME = ROOT.parent / "arches-runtime"
-MODES = {"pt-only": "idle", "mixed": "denoiser"}
+MODES = ("pt-only", "mixed")
 COMPARE = ("cycles", "l1_misses", "l2_misses", "dram_read_bytes")
 
 
@@ -56,32 +56,6 @@ def parse_args():
     return args
 
 
-def run_logged(argv, cwd, log_path):
-    with log_path.open("wb") as log:
-        result = subprocess.run(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
-        raise RuntimeError(f"{Path(argv[0]).name} exited with {result.returncode}; see {log_path}")
-
-
-def read_stages(log_path, mode, frames):
-    prefix = "Serial phase: "
-    with log_path.open(encoding="utf-8", errors="replace") as log:
-        rows = [dict(field.split("=", 1) for field in line[len(prefix):].split())
-                for line in log if line.startswith(prefix)]
-    expected = [(str(frame), phase) for frame in range(frames) for phase in ("pt", MODES[mode])]
-    if ([(row["frame"], row["phase"]) for row in rows] != expected
-            or any(row["mode"] != mode for row in rows)):
-        raise ValueError(f"{log_path}: expected {2 * frames} ordered phases for {mode}")
-    end = 0
-    for row in rows:
-        start = int(row["start_cycle"])
-        cycles = int(row["cycles"])
-        if start != end or cycles <= 0 or start + cycles != int(row["end_cycle"]):
-            raise ValueError(f"{log_path}: invalid cycle interval for frame {row['frame']}")
-        end = int(row["end_cycle"])
-    return rows
-
-
 def compare_pt(control, mixed, expected_pixels):
     result = []
     for baseline, workload in zip(control[::2], mixed[::2]):
@@ -97,17 +71,6 @@ def compare_pt(control, mixed, expected_pixels):
             row[f"delta_{metric}"] = mixed_value - pt_value
         result.append(row)
     return result
-
-
-def write_csv(path, rows):
-    with path.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main():
@@ -162,7 +125,7 @@ def main():
         cwd.mkdir()
         log_path = cwd / "run.log"
         run_logged(run["argv"], cwd, log_path)
-        stages[mode] = read_stages(log_path, mode, args.frames)
+        stages[mode] = read_serial_stages(log_path, mode, args.frames)
         framebuffers[mode] = sha256(cwd / "arches-out.png")
 
     comparison = compare_pt(stages["pt-only"], stages["mixed"], args.pt_width * args.pt_height)

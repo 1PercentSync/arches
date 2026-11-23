@@ -36,6 +36,8 @@ PT 和 denoiser 在同一个 ELF 里，分相执行：PT → barrier → denoise
 
 需要：Phase 2、4。并行模式下帧间同步也依赖 Phase 3。
 
+[运行串行与并行对照](m1-phase6.md)
+
 ## Phase 7 · 实验矩阵
 
 两种分流方式 × 至少 3 个分区比例 × 串行 vs 并行，记周期、各级缓存命中率、DRAM 带宽。每个数据点能用脚本重跑。
