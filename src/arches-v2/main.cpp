@@ -8,6 +8,7 @@
 #include "units/unit-texture.hpp"
 #include "rr-e-host.hpp"
 
+#include <bit>
 #include <sstream>
 
 namespace Arches {
@@ -202,6 +203,30 @@ static void validate_parallel_roles(const ParallelLayout& layout, const uint32_t
 		layout.pt_worker_count(), layout.denoiser_worker_count());
 }
 
+static void validate_parallel_work(const TRaXKernelArgs& args, const uint32_t* owners, uint64_t stores)
+{
+	const auto& layout = args.parallel_layout;
+	const uint32_t pixels = args.framebuffer_size;
+	const uint32_t windows = static_cast<uint32_t>(denoiser_window_count(args));
+	if(stores != uint64_t(pixels) + windows)
+		throw std::runtime_error("parallel-work-test did not write exactly once per work item");
+
+	for(uint32_t pixel = 0; pixel < pixels; ++pixel)
+		if(owners[pixel] != 1u + pixel % layout.pt_worker_count())
+			throw std::runtime_error("Invalid owner for PT pixel " + std::to_string(pixel));
+
+	const uint32_t* window_owners = owners + pixels;
+	const uint32_t denoiser_workers = layout.denoiser_worker_count();
+	for(uint32_t window = 0; window < windows; ++window)
+	{
+		const uint32_t owner = window_owners[window];
+		if(!owner || owner > denoiser_workers || layout.work({false, owner - 1u}).first != window % denoiser_workers)
+			throw std::runtime_error("Invalid owner for denoiser window " + std::to_string(window));
+	}
+	printf("Parallel work PASS: pixels=%u windows=%u pt_workers=%u denoiser_workers=%u stores=%llu\n",
+		pixels, windows, layout.pt_worker_count(), denoiser_workers, static_cast<unsigned long long>(stores));
+}
+
 static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, uint num_tms, uint num_tps, uint num_threads)
 {
 	std::string scene_name = sim_config.get_string("scene-name");
@@ -227,21 +252,32 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
     }
 
 	const bool role_test = workload == "parallel-role-test";
+	const bool work_test = workload == "parallel-work-test";
+	const bool parallel = workload == "parallel";
 	const int width = sim_config.get_int("framebuffer-width");
 	const int height = sim_config.get_int("framebuffer-height");
-	if(role_test && (width <= 0 || height <= 0 || uint64_t(width) * height > (256ull << 20) / sizeof(uint32_t)))
-		throw std::invalid_argument("Invalid framebuffer dimensions for parallel-role-test");
+	if((role_test || work_test || parallel) && (width <= 0 || height <= 0 || uint64_t(width) * height > (256ull << 20) / sizeof(uint32_t)))
+		throw std::invalid_argument("Invalid framebuffer dimensions for parallel workload");
+	if(parallel && (width % 4 || height % 8))
+		throw std::invalid_argument("Parallel PT framebuffer width must be a multiple of 4 and height a multiple of 8");
 	args.framebuffer_width = width;
 	args.framebuffer_height = height;
 	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
 	heap_address = align_to(page_size, heap_address);
 	args.framebuffer = reinterpret_cast<uint32_t*>(heap_address);
 	heap_address += args.framebuffer_size * sizeof(uint32_t);
-	if(role_test)
+	if(role_test || work_test)
 	{
 		args.parallel_layout = make_parallel_layout(sim_config, num_tms, num_tps, num_threads);
-		if(args.framebuffer_size < args.parallel_layout.worker_count() || heap_address > (256ull << 20))
-			throw std::invalid_argument("parallel-role-test needs one framebuffer pixel per hardware thread within the readback window");
+		if(role_test && args.framebuffer_size < args.parallel_layout.worker_count())
+			throw std::invalid_argument("parallel-role-test needs one framebuffer pixel per hardware thread");
+		if(work_test)
+		{
+			sim_config.get_denoiser_config(args);
+			heap_address += denoiser_window_count(args) * sizeof(uint32_t);
+		}
+		if(heap_address > (256ull << 20))
+			throw std::invalid_argument("Parallel kernel test output exceeds the readback window");
 		paddr_t args_address = TRAX_KERNEL_ARGS_ADDRESS;
 		write_array(drams, xbar, 256, reinterpret_cast<const uint8_t*>(&args), sizeof(args), args_address);
 		return args;
@@ -253,6 +289,11 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	sim_config.get_denoiser_config(args);
 	args.serial_frames = static_cast<uint32_t>(sim_config.get_int("serial-frames"));
 	args.serial_pt_only = static_cast<uint32_t>(sim_config.get_int("serial-pt-only"));
+	if(parallel)
+	{
+		args.parallel_layout = make_parallel_layout(sim_config, num_tms, num_tps, num_threads);
+		args.parallel_frames = static_cast<uint32_t>(sim_config.get_int("parallel-frames"));
+	}
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
 	args.camera = sim_config.camera;
@@ -308,11 +349,35 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 		mesh.materials[i].albedo_texture.texels = nullptr;  // to not free device memory textures
 
+	uint64_t den_values = 0;
+	if(parallel)
+	{
+		constexpr uint64_t readback_bytes = 256ull << 20;
+		const uint64_t den_area = uint64_t(args.den_width) * args.den_height;
+		if(den_area > readback_bytes / sizeof(float) / args.den_channels)
+			throw std::invalid_argument("Parallel denoiser grid exceeds the readback window");
+		den_values = den_area * args.den_channels;
+		const uint64_t den_bytes = (3u * den_values + den_weight_count(args.den_channels, args.den_heads)) * sizeof(float);
+		const uint64_t pt_alt_bytes = uint64_t(args.framebuffer_size) * sizeof(uint32_t);
+		//Allow for the two additional page alignments and the original buffer alignments.
+		if(heap_address + den_bytes + pt_alt_bytes + 3u * page_size > readback_bytes)
+			throw std::invalid_argument("Parallel frame buffers exceed the readback window");
+	}
+
 	//Synthetic denoiser, last so the path tracer's buffers keep their addresses
 	std::vector<float> den_tokens, den_weights;
 	generate_denoiser_buffers(args, den_tokens, den_weights);
 	args.den_tokens = write_vector(drams, xbar, 256, den_tokens, heap_address);
 	args.den_weights = write_vector(drams, xbar, 256, den_weights, heap_address);
+	if(parallel)
+	{
+		heap_address = align_to(page_size, heap_address);
+		args.parallel_framebuffer_alt = reinterpret_cast<uint32_t*>(heap_address);
+		heap_address += uint64_t(args.framebuffer_size) * sizeof(uint32_t);
+		heap_address = align_to(page_size, heap_address);
+		args.parallel_den_output_alt = reinterpret_cast<float*>(heap_address);
+		heap_address += den_values * sizeof(float);
+	}
 
 	size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
 	write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp);
@@ -578,6 +643,20 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	const auto workload = sim_config.get_string("workload");
 	const bool run_rr = workload == "rr-e-core";
 	const bool run_role_test = workload == "parallel-role-test";
+	const bool run_work_test = workload == "parallel-work-test";
+	const bool run_parallel_test = run_role_test || run_work_test;
+	const bool run_parallel = workload == "parallel";
+	if(run_parallel)
+	{
+		//den_window keeps keys, gain, a projection and both QK/V outputs on the stack.
+		const uint64_t channels = sim_config.get_int("den-channels");
+		const uint64_t scratch_bytes = (129u * channels + 2u * 96u * 32u) * sizeof(float) + 4096u;
+		if(scratch_bytes > (1u << 20)) throw std::invalid_argument("Parallel denoiser exceeds maximum stack size");
+		const uint64_t required_stack = std::max<uint64_t>(65536u, std::bit_ceil(scratch_bytes));
+		if(!stack_override) stack_size = required_stack;
+		else if(stack_size < required_stack)
+			throw std::invalid_argument("Parallel denoiser needs --stack-size of at least " + std::to_string(required_stack));
+	}
     if(run_rr){
         int tms=sim_config.get_int("rr-sim-tms"),tps=sim_config.get_int("rr-sim-tps");
         if(tms<0||tms>int(num_tms)||tps<0||tps>int(num_tps)||(tps && tps%16))throw std::invalid_argument("RR debug topology requires tms within preset and tps a multiple of 16 within preset");
@@ -735,7 +814,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
 	#if TRAX_USE_RT_CORE
-		if(!run_rr && !run_role_test)
+		if(!run_rr && !run_parallel_test)
 		{
 			rtc_config.num_clients = num_tps;
 			rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
@@ -908,6 +987,33 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		};
 	}
 
+	uint32_t parallel_rounds = 0;
+	if(run_parallel)
+	{
+		simulator.barrier_observer = [&, previous_stores = uint64_t{}](uint32_t generation) mutable -> cycles_t
+		{
+			if(generation != parallel_rounds + 1 || generation > kernel_args.parallel_frames + 1u)
+				throw std::runtime_error("Unexpected barrier generation in parallel run");
+			const uint32_t round = generation - 1u;
+			const int pt_frame = round < kernel_args.parallel_frames ? int(round) : -1;
+			const int den_frame = round > 0 ? int(round - 1u) : -1;
+			const uint64_t pixels = pt_frame >= 0 ? kernel_args.framebuffer_size : 0;
+			const uint64_t windows = den_frame >= 0 ? denoiser_window_count(kernel_args) : 0;
+			uint64_t stores = dram_log.stores;
+			for(const auto* dram : drams) stores += dram->log.stores;
+			const uint64_t round_stores = stores - previous_stores;
+			if(round_stores != pixels + windows * 64u * kernel_args.den_channels)
+				throw std::runtime_error("Unexpected DRAM write count in parallel round " + std::to_string(round));
+			printf("Parallel round: round=%u pt_frame=%d den_frame=%d pt_slot=%d den_slot=%d pixels=%llu windows=%llu stores=%llu\n",
+				round, pt_frame, den_frame, pt_frame < 0 ? -1 : pt_frame % 2, den_frame < 0 ? -1 : den_frame % 2,
+				static_cast<unsigned long long>(pixels), static_cast<unsigned long long>(windows),
+				static_cast<unsigned long long>(round_stores));
+			previous_stores = stores;
+			++parallel_rounds;
+			return 0;
+		};
+	}
+
 	auto start = std::chrono::high_resolution_clock::now();
 	simulator.execute(delta, [&]() -> void
 	{
@@ -950,6 +1056,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	auto stop = std::chrono::high_resolution_clock::now();
 	if(serial_stats && serial_boundaries != 2u * kernel_args.serial_frames)
 		throw std::runtime_error("Serial statistics require the riscv/serial ELF and two barriers per frame");
+	if(run_parallel && parallel_rounds != kernel_args.parallel_frames + 1u)
+		throw std::runtime_error("Parallel workload requires the riscv/parallel ELF and frames + 1 rounds");
 
 	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
@@ -977,6 +1085,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	}
 	print_header("DRAM");
 	delta_log(dram_log, drams);
+	if(run_work_test)
+		validate_parallel_work(kernel_args, reinterpret_cast<const uint32_t*>(
+			vec_mem.data() + reinterpret_cast<uintptr_t>(kernel_args.framebuffer)), dram_log.stores);
 	printf("DRAM Read: %.1f GB/s (%.2f%%)\n", (float)dram_log.bytes_read / frame_time_ns, 100.0f * dram_log.bytes_read / frame_cycles / peak_dram_bandwidth);
 	dram_log.print(frame_cycles);
 
@@ -1047,13 +1158,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else if(!run_rr && !run_role_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(!run_rr && !run_parallel_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else if(!run_rr && !run_role_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(!run_rr && !run_parallel_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
@@ -1063,7 +1174,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(!run_rr)
 	{
 		stbi_flip_vertically_on_write(true);
-		stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, vec_mem.data() + (size_t)kernel_args.framebuffer, 0);
+		const auto* last_pt = run_parallel && ((kernel_args.parallel_frames - 1u) & 1u)
+			? kernel_args.parallel_framebuffer_alt : kernel_args.framebuffer;
+		const auto* framebuffer = vec_mem.data() + reinterpret_cast<uintptr_t>(last_pt);
+		stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0);
+		if(run_work_test)
+			stbi_write_png("parallel-windows-out.png", (int)(kernel_args.den_width / 8), (int)(kernel_args.den_height / 8),
+				4, framebuffer + size_t(kernel_args.framebuffer_size) * sizeof(uint32_t), 0);
 	}
 
 	for(auto& tp : tps) delete tp;

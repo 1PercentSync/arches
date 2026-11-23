@@ -13,6 +13,12 @@ struct ParallelWorker
 	uint32_t rank;
 };
 
+struct ParallelWork
+{
+	uint32_t first;
+	uint32_t stride;
+};
+
 //Host and kernel use the same layout. pt_units counts either TMs or thread slots per TP.
 struct ParallelLayout
 {
@@ -41,6 +47,19 @@ struct ParallelLayout
 	uint32_t thread_index(uint32_t tm, uint32_t tp, uint32_t slot) const
 	{
 		return (tm * tps_per_tm + tp) * threads_per_tp + slot;
+	}
+
+	ParallelWork work(const ParallelWorker& worker) const
+	{
+		if(worker.is_pt) return {worker.rank, pt_worker_count()};
+
+		//Number windows across denoiser TMs before moving to the next lane within a TM.
+		const uint32_t denoiser_tms = split == ParallelSplit::ByTM ? num_tms - pt_units : num_tms;
+		const uint32_t denoiser_workers = denoiser_worker_count();
+		const uint32_t workers_per_tm = denoiser_workers / denoiser_tms;
+		const uint32_t tm = worker.rank / workers_per_tm;
+		const uint32_t lane = worker.rank % workers_per_tm;
+		return {lane * denoiser_tms + tm, denoiser_workers};
 	}
 
 	ParallelWorker worker(uint32_t tm, uint32_t tp, uint32_t slot) const

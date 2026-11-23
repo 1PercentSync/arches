@@ -61,7 +61,15 @@ struct TRaXKernelArgs
 	uint32_t serial_frames; //Only used by the serial ELF; appended to preserve existing kernel field offsets.
 	uint32_t serial_pt_only; //Skip denoising but keep both barriers per frame.
 	ParallelLayout parallel_layout;
+	uint32_t parallel_frames;
+	uint32_t* parallel_framebuffer_alt;
+	float* parallel_den_output_alt;
 };
+
+inline uint64_t denoiser_window_count(const TRaXKernelArgs& args)
+{
+	return uint64_t(args.den_width / 8) * (args.den_height / 8);
+}
 
 //Floats in one weight set: norms 4C, per head three C x 32 projections and a 64 x 96 bias, per MLP branch two C x 32 matrices and a bias
 inline uint32_t den_weight_count(uint32_t channels, uint32_t heads)

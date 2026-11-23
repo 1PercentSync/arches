@@ -103,6 +103,7 @@ public:
 		set_param("serial-stats", 0);
 		set_param("parallel-split", "tm");
 		set_param("pt-share", 50);
+		set_param("parallel-frames", 3);
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -121,9 +122,9 @@ public:
 		}
 
 		const auto workload = get_string("workload");
-		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test")
+		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test" && workload != "parallel-work-test" && workload != "parallel")
 		{
-			printf("Error: workload must be pt, rr-e-core, or parallel-role-test\n");
+			printf("Error: workload must be pt, rr-e-core, parallel-role-test, parallel-work-test, or parallel\n");
 			exit(1);
 		}
 
@@ -158,7 +159,7 @@ public:
 			printf("Error: serial-pt-only and serial-stats require the serial ELF under --workload=pt\n");
 			exit(1);
 		}
-		if(workload == "parallel-role-test")
+		if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel")
 		{
 			const auto split = get_string("parallel-split");
 			const int pt_share = get_int("pt-share");
@@ -167,6 +168,12 @@ public:
 				printf("Error: parallel-split must be tm or thread, and pt-share must be 1 through 99\n");
 				exit(1);
 			}
+		}
+
+		if(workload == "parallel" && (get_int("parallel-frames") < 2 || get_int("den-passes") != 1))
+		{
+			printf("Error: parallel requires at least two frames and exactly one denoiser pass per frame\n");
+			exit(1);
 		}
 
 		//8x8 token windows, channels / 8 MLP branches

@@ -53,87 +53,90 @@ static std::atomic_uint node_steps = 0;
 static std::atomic_uint prim_steps = 0;
 #endif
 
-inline static void kernel(const TRaXKernelArgs& args)
+inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer, uint32_t index)
 {
 	constexpr uint TILE_X = 4;
 	constexpr uint TILE_Y = 8;
 	constexpr uint TILE_SIZE = TILE_X * TILE_Y;
 
-	for (uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	uint tile_id = index / TILE_SIZE;
+	//tile_id = rtm::RNG::fast_hash(tile_id) % (args.framebuffer_size / TILE_SIZE);
+	uint32_t tile_x = tile_id % (args.framebuffer_width / TILE_X);
+	uint32_t tile_y = tile_id / (args.framebuffer_width / TILE_X);
+	uint thread_id = index % TILE_SIZE;
+	uint32_t x = tile_x * TILE_X + thread_id % TILE_X;
+	uint32_t y = tile_y * TILE_Y + thread_id / TILE_X;
+	uint fb_index = y * args.framebuffer_width + x;
+
+	rtm::RNG rng(fb_index);
+	IntersectStats stats;
+
+	//Path loop. Segment 0 is the camera ray; every later segment leaves the previous hit in a
+	//cosine-weighted direction around the geometric normal. The sky is black and a path that is
+	//still alive after its last segment contributes its accumulated throughput, so --bounces=0
+	//reproduces the original "albedo of the first hit" image and larger counts add the
+	//incoherent secondary rays that make path tracing hard on the caches.
+	rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.camera.generate_ray_through_pixel(x, y);
+	rtm::vec3 throughput(1.0f);
+	rtm::vec3 color(0.0f);
+	for(uint bounce = 0; bounce <= args.max_bounces; ++bounce)
 	{
-		uint tile_id = index / TILE_SIZE;
-		//tile_id = rtm::RNG::fast_hash(tile_id) % (args.framebuffer_size / TILE_SIZE);
-		uint32_t tile_x = tile_id % (args.framebuffer_width / TILE_X);
-		uint32_t tile_y = tile_id / (args.framebuffer_width / TILE_X);
-		uint thread_id = index % TILE_SIZE;
-		uint32_t x = tile_x * TILE_X + thread_id % TILE_X;
-		uint32_t y = tile_y * TILE_Y + thread_id / TILE_X;
-		uint fb_index = y * args.framebuffer_width + x;
+		rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
+	#if defined(__riscv) && (TRAX_USE_RT_CORE)
+		_traceray<0x0u>(index, ray, hit);
+	#else
+		intersect(args.nodes, args.ft_blocks, ray, hit, stats);
+	#endif
+		if(hit.t >= ray.t_max) break; //escaped into the black sky
 
-		rtm::RNG rng(fb_index);
-		IntersectStats stats;
-
-		//Path loop. Segment 0 is the camera ray; every later segment leaves the previous hit in a
-		//cosine-weighted direction around the geometric normal. The sky is black and a path that is
-		//still alive after its last segment contributes its accumulated throughput, so --bounces=0
-		//reproduces the original "albedo of the first hit" image and larger counts add the
-		//incoherent secondary rays that make path tracing hard on the caches.
-		rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.camera.generate_ray_through_pixel(x, y);
-		rtm::vec3 throughput(1.0f);
-		rtm::vec3 color(0.0f);
-		for(uint bounce = 0; bounce <= args.max_bounces; ++bounce)
+		uint32_t mat_id = args.material_indices[hit.id];
+		rtm::Material& mat = args.materials[mat_id];
+		rtm::vec3 albedo;
+		if(mat.use_am)
 		{
-			rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
-		#if defined(__riscv) && (TRAX_USE_RT_CORE)
-			_traceray<0x0u>(index, ray, hit);
-		#else
-			intersect(args.nodes, args.ft_blocks, ray, hit, stats);
-		#endif
-			if(hit.t >= ray.t_max) break; //escaped into the black sky
+			rtm::uvec3 tci = args.tex_coord_indices[hit.id];
+			rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
+			rtm::vec4 a = sample2d(&mat.albedo_texture, tc);
+			albedo = rtm::vec3(a.x, a.y, a.z);
+		}
+		else
+		{
+			albedo = mat.albedo;
+		}
+		throughput *= albedo;
 
-			uint32_t mat_id = args.material_indices[hit.id];
-			rtm::Material& mat = args.materials[mat_id];
-			rtm::vec3 albedo;
-			if(mat.use_am)
-			{
-				rtm::uvec3 tci = args.tex_coord_indices[hit.id];
-				rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
-				rtm::vec4 a = sample2d(&mat.albedo_texture, tc);
-				albedo = rtm::vec3(a.x, a.y, a.z);
-			}
-			else
-			{
-				albedo = mat.albedo;
-			}
-			throughput *= albedo;
-
-			if(bounce == args.max_bounces)
-			{
-				color = throughput;
-				break;
-			}
-
-			//Geometric normal of the hit triangle, flipped to face the incoming ray
-			rtm::uvec3 vi = args.vertex_indices[hit.id];
-			rtm::vec3 v0 = args.vertices[vi[0]];
-			rtm::vec3 v1 = args.vertices[vi[1]];
-			rtm::vec3 v2 = args.vertices[vi[2]];
-			rtm::vec3 n = rtm::normalize(rtm::cross(v1 - v0, v2 - v0));
-			if(rtm::dot(n, ray.d) > 0.0f) n = -n;
-
-			rtm::vec3 p = ray.o + ray.d * hit.t;
-			ray.o = p + n * 0.001f;
-			ray.d = cosine_sample_hemisphere(n, rng);
-			ray.t_min = 0.0f;
-			ray.t_max = T_MAX;
+		if(bounce == args.max_bounces)
+		{
+			color = throughput;
+			break;
 		}
 
-		args.framebuffer[fb_index] = encode_pixel(color);
-	#ifndef __riscv
-		node_steps += stats.node_steps;
-		prim_steps += stats.prim_steps;
-	#endif
+		//Geometric normal of the hit triangle, flipped to face the incoming ray
+		rtm::uvec3 vi = args.vertex_indices[hit.id];
+		rtm::vec3 v0 = args.vertices[vi[0]];
+		rtm::vec3 v1 = args.vertices[vi[1]];
+		rtm::vec3 v2 = args.vertices[vi[2]];
+		rtm::vec3 n = rtm::normalize(rtm::cross(v1 - v0, v2 - v0));
+		if(rtm::dot(n, ray.d) > 0.0f) n = -n;
+
+		rtm::vec3 p = ray.o + ray.d * hit.t;
+		ray.o = p + n * 0.001f;
+		ray.d = cosine_sample_hemisphere(n, rng);
+		ray.t_min = 0.0f;
+		ray.t_max = T_MAX;
 	}
+
+	framebuffer[fb_index] = encode_pixel(color);
+#ifndef __riscv
+	node_steps += stats.node_steps;
+	prim_steps += stats.prim_steps;
+#endif
+}
+
+inline static void kernel(const TRaXKernelArgs& args)
+{
+	for (uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+		trace_pixel(args, args.framebuffer, index);
 }
 
 inline static void mandelbrot(const TRaXKernelArgs& args)
@@ -183,17 +186,26 @@ inline static void thrdid_test(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_TEST_PARALLEL_ROLES
-inline static void parallel_role_test(const TRaXKernelArgs& args)
+#if TRAX_KERNEL_TEST_PARALLEL_ROLES || TRAX_KERNEL_TEST_PARALLEL_WORK
+inline static void parallel_test(const TRaXKernelArgs& args)
 {
 	const auto& layout = args.parallel_layout;
 	const uint32_t id = thrdid();
 	const uint32_t tm = tm_index(id), tp = tp_index(id), slot = thread_index(id);
 	if(tm >= layout.num_tms || tp >= layout.tps_per_tm || slot >= layout.threads_per_tp) return;
 	const auto worker = layout.worker(tm, tp, slot);
+#if TRAX_KERNEL_TEST_PARALLEL_ROLES
 	const uint32_t index = layout.thread_index(tm, tp, slot);
 	//Zero means missing output. The result stores the group rank and the PT bit.
 	args.framebuffer[index] = 1u + 2u * worker.rank + uint32_t(worker.is_pt);
+#else
+	const auto work = layout.work(worker);
+	const uint32_t items = worker.is_pt ? args.framebuffer_size : uint32_t(denoiser_window_count(args));
+	//The work test places window owners directly after the pixel owners.
+	uint32_t* owners = args.framebuffer + (worker.is_pt ? 0u : args.framebuffer_size);
+	for(uint32_t index = work.first; index < items; index += work.stride)
+		owners[index] = worker.rank + 1u;
+#endif
 }
 #endif
 
@@ -250,13 +262,48 @@ inline static void stack_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_PARALLEL
+inline static void parallel_kernel(const TRaXKernelArgs& args)
+{
+	const uint32_t frames = args.parallel_frames;
+	if(frames == 0) return;
+	const auto& layout = args.parallel_layout;
+	const uint32_t id = thrdid();
+	const auto worker = layout.worker(tm_index(id), tp_index(id), thread_index(id));
+	const auto work = layout.work(worker);
+	const size_t num_floats = size_t(args.den_width) * args.den_height * args.den_channels;
+	const uint32_t windows = static_cast<uint32_t>(denoiser_window_count(args));
+
+	//Start with PT alone, then overlap PT(r) with denoising(r-1), and finish with denoising alone.
+	for(uint32_t round = 0; round <= frames; ++round)
+	{
+		if(worker.is_pt && round < frames)
+		{
+			uint32_t* framebuffer = (round & 1u) ? args.parallel_framebuffer_alt : args.framebuffer;
+			for(uint32_t pixel = work.first; pixel < args.framebuffer_size; pixel += work.stride)
+				trace_pixel(args, framebuffer, pixel);
+		}
+		if(!worker.is_pt && round > 0)
+		{
+			const uint32_t frame = round - 1u;
+			float* output = (frame & 1u) ? args.parallel_den_output_alt : args.den_tokens + num_floats;
+			const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, output};
+			for(uint32_t window = work.first; window < windows; window += work.stride)
+				den_window(args, buffers, window);
+		}
+		//Even idle threads take part so both groups finish before the next round reuses a slot.
+		barrier();
+	}
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
 #if TRAX_KERNEL_TEST_THRDID
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_TEST_PARALLEL_ROLES
-	parallel_role_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_PARALLEL_ROLES || TRAX_KERNEL_TEST_PARALLEL_WORK
+	parallel_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_DEN_ARGS
@@ -265,6 +312,8 @@ int main()
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_PARALLEL
+	parallel_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL
 	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
 	const uint32_t frames = args.serial_frames;
@@ -296,13 +345,14 @@ int main(int argc, char* argv[])
 	Arches::SimulationConfig sim_config;
 	sim_config.parse(argc, argv);
 
-	if(sim_config.get_string("workload") == "parallel-role-test")
+	const auto workload = sim_config.get_string("workload");
+	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel")
 	{
-		fprintf(stderr, "Error: parallel-role-test requires the simulated hardware thread IDs\n");
+		fprintf(stderr, "Error: parallel workloads require the simulated hardware thread IDs\n");
 		return 1;
 	}
 
-    if(sim_config.get_string("workload")=="rr-e-core") {
+    if(workload=="rr-e-core") {
         try {
             Arches::RREHost data(sim_config);
             if(!sim_config.get_string("rr-dump-dir").empty())data.dump(sim_config.get_string("rr-dump-dir")+"/before");
