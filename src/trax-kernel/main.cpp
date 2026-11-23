@@ -251,9 +251,14 @@ int main()
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL
 	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
-	kernel(args);
-	barrier();
-	denoiser_pass(args, 0);
+	const uint32_t frames = args.serial_frames;
+	for(uint32_t frame = 0; frame < frames; ++frame)
+	{
+		kernel(args);
+		barrier();
+		denoiser_pass(args, 0);
+		barrier();
+	}
 #elif TRAX_KERNEL_DENOISER
 	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else

@@ -98,6 +98,7 @@ public:
 		set_param("den-height", 32);
 		set_param("den-channels", 32);
 		set_param("den-passes", 1);
+		set_param("serial-frames", 2);
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -133,6 +134,12 @@ public:
 			exit(1);
 		}
 		set_param("scene-id", scene_id);
+
+		if(get_int("serial-frames") < 1)
+		{
+			printf("Error: serial-frames must be at least 1\n");
+			exit(1);
+		}
 
 		//8x8 token windows, channels / 8 MLP branches
 		if(get_int("den-width") < 8 || get_int("den-width") % 8 || get_int("den-height") < 8 || get_int("den-height") % 8 ||

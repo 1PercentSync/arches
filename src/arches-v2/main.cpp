@@ -200,6 +200,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
 	args.max_bounces = sim_config.get_int("bounces");
 	sim_config.get_denoiser_config(args);
+	args.serial_frames = static_cast<uint32_t>(sim_config.get_int("serial-frames"));
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
 	args.camera = sim_config.camera;
