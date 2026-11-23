@@ -105,18 +105,24 @@ inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_
 	}
 }
 
-//Synthetic denoiser: one Swin block over every 8x8 token window, den_passes times, a barrier after each pass
-inline static void denoiser(const TRaXKernelArgs& args)
+//Process one pass, with synchronization and output validation handled by the caller.
+inline static void denoiser_pass(const TRaXKernelArgs& args, uint32_t pass)
 {
 	const uint32_t num_windows = (args.den_width / 8) * (args.den_height / 8);
+	//fchthrd hands a TM 32 indices at a time, so one window per 32 indices spreads the windows over the TMs
+	for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
+	{
+		if(index % 32) continue;
+		den_window(args, pass, index / 32);
+	}
+}
+
+//Standalone denoiser with a barrier after each pass and framebuffer output for validation.
+inline static void denoiser(const TRaXKernelArgs& args)
+{
 	for(uint32_t pass = 0; pass < args.den_passes; ++pass)
 	{
-		//fchthrd hands a TM 32 indices at a time, so one window per 32 indices spreads the windows over the TMs
-		for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
-		{
-			if(index % 32) continue;
-			den_window(args, pass, index / 32);
-		}
+		denoiser_pass(args, pass);
 		barrier();
 	}
 

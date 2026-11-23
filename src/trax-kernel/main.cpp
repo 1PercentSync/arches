@@ -249,6 +249,11 @@ int main()
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_SERIAL
+	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
+	kernel(args);
+	barrier();
+	denoiser_pass(args, 0);
 #elif TRAX_KERNEL_DENOISER
 	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
