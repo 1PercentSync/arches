@@ -35,8 +35,7 @@ struct MemoryRequest
 	{
 		uint8_t omit_cache : 4;
 		uint8_t trigger_prefetch : 1;
-		uint8_t denoiser_store : 1; //preserved through crossbar address translation
-        uint8_t : 2;
+		uint8_t : 3;
 	};
 
 	const static uint MAX_SIZE = CACHE_SECTOR_SIZE;

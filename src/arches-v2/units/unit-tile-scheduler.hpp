@@ -4,7 +4,6 @@
 #include "unit-base.hpp"
 #include "unit-memory-base.hpp"
 #include "unit-atomic-reg-file.hpp"
-#include "unit-denoiser-barrier.hpp"
 #include "util/bit-manipulation.hpp"
 
 namespace Arches {
@@ -32,7 +31,6 @@ class UnitThreadScheduler : public UnitMemoryBase
 public:
 	const static paddr_t FCHTHRD_ADDRESS = 0x0;
 	const static paddr_t BARRIER_ADDRESS = 0x4;
-    const static paddr_t GROUP_ADDRESS = 0x8;
 
 	//Atomic register file layout
 	const static uint REG_WORK = 0;         //next work index
@@ -77,12 +75,7 @@ private:
 	std::vector<bool> _barrier_released;
 	uint _barrier_num_released{0};
 	uint32_t _barrier_gen{0};
-    bool _boundary_requested{false};
-    UnitDenoiserBarrier* _group=nullptr;
-    uint _group_expected=0, _group_value=0, _group_released_count=0;
-    bool _group_sent=false, _group_releasing=false;
-    std::vector<MemoryRequest> _group_waiters;
-    std::vector<bool> _group_released;
+	bool _boundary_requested{false};
 
 public:
 	struct Log
@@ -105,19 +98,9 @@ public:
 		_barrier_waiters.reserve(_barrier_expected);
 	}
 
-    void configure_group(UnitDenoiserBarrier* group, uint local_workers)
-    { _group=group; _group_expected=local_workers; }
-
 	void clock_rise() override
 	{
 		_request_network.clock();
-        if(_group_sent && !_group_releasing && _group->return_port_read_valid(_tm_index))
-        {
-            _group_value=_group->read_return(_tm_index).data_u32;
-            _group_releasing=true;
-            _group_released.assign(_group_waiters.size(),false);
-            _group_released_count=0;
-        }
 
 		if(_atomic_pending)
 		{
@@ -130,15 +113,10 @@ public:
 		}
 		//Already released threads may enter the next generation immediately. Keep their
 		//requests queued until the old waiter list has been completely released and cleared.
-		else if(!_group_releasing && _barrier_state != BarrierState::RELEASE && _request_network.is_read_valid(0) && !_current_request_valid)
+		else if(_barrier_state != BarrierState::RELEASE && _request_network.is_read_valid(0) && !_current_request_valid)
 		{
 			MemoryRequest request = _request_network.read(0);
-			if(request.type == MemoryRequest::Type::BARRIER && request.paddr==GROUP_ADDRESS)
-            {
-                _assert(_group && _group_expected && !_group_sent);
-                _group_waiters.push_back(request);
-            }
-            else if(request.type == MemoryRequest::Type::BARRIER)
+			if(request.type == MemoryRequest::Type::BARRIER)
 			{
 				_assert(request.paddr == BARRIER_ADDRESS);
 				if(_barrier_waiters.empty()) _barrier_first_arrival = simulator->current_cycle;
@@ -154,29 +132,6 @@ public:
 
 	void clock_fall() override
 	{
-        if(_group && _group_expected && !_group_sent && _group_waiters.size()==_group_expected &&
-           _group->request_port_write_valid(_tm_index))
-        {
-            MemoryRequest req;
-            req.type=MemoryRequest::Type::BARRIER; req.paddr=GROUP_ADDRESS;
-            req.size=4; req.port=_tm_index;
-            _group->write_request(req); _group_sent=true;
-        }
-        if(_group_releasing)
-        {
-            for(uint i=0;i<_group_waiters.size();++i)
-                if(!_group_released[i] && _return_network.is_write_valid(_group_waiters[i].port))
-                {
-                    MemoryReturn ret(_group_waiters[i],&_group_value);
-                    _return_network.write(ret,ret.port);
-                    _group_released[i]=true; ++_group_released_count;
-                }
-            if(_group_released_count==_group_waiters.size())
-            {
-                _group_waiters.clear(); _group_released.clear();
-                _group_sent=false; _group_releasing=false;
-            }
-        }
 		if(!_atomic_pending)
 		{
 			if(_barrier_state != BarrierState::IDLE || _barrier_waiters.size() >= _barrier_expected)
@@ -299,17 +254,17 @@ private:
 		case BarrierState::DRAIN:
 			//Every thread in the machine is parked, so nothing new can be issued and this only decreases.
 			if(simulator->stores_in_flight != 0) break;
-            if(!simulator->barrier_observer) _barrier_state = BarrierState::RESET_COUNT;
-            else if(!_boundary_requested)
-            {
-                _boundary_requested = true;
-                simulator->boundary_request.store(_barrier_gen + 1);
-            }
-            else if(simulator->boundary_done.load() == _barrier_gen + 1)
-            {
-                _boundary_requested = false;
-                _barrier_state = BarrierState::RESET_COUNT;
-            }
+			if(!simulator->barrier_observer) _barrier_state = BarrierState::RESET_COUNT;
+			else if(!_boundary_requested)
+			{
+				_boundary_requested = true;
+				simulator->boundary_request.store(_barrier_gen + 1);
+			}
+			else if(simulator->boundary_done.load() == _barrier_gen + 1)
+			{
+				_boundary_requested = false;
+				_barrier_state = BarrierState::RESET_COUNT;
+			}
 			break;
 
 		case BarrierState::RESET_COUNT:

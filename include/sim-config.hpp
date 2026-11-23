@@ -79,6 +79,11 @@ public:
 		set_param("pregen-rays", 0);
 		set_param("pregen-bounce", 1);
 		set_param("bounces", 0);
+		set_param("bvh-preset", 0);
+		set_param("bvh-merging", 0);
+		set_param("stack-size", 0); //0: the hardware preset's bytes of stack per thread
+		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
+
         set_param("workload", "pt");
         set_param("rr-width",64); set_param("rr-height",64); set_param("rr-seed",1);
         set_param("rr-first-stage",0); set_param("rr-stage-count",11);
@@ -87,19 +92,12 @@ public:
         set_param("rr-weights",std::string()); set_param("rr-features",std::string()); set_param("rr-features-layout",std::string("pixel"));
         set_param("rr-arena-input",std::string()); set_param("rr-surfaces-input",std::string());
         set_param("rr-dump-dir",std::string()); set_param("rr-output",std::string());
-        set_param("frames", 4);
-        set_param("serial-buffers", 1);
-        set_param("parallel-split", "tm");
-        set_param("pt-share", 50);
-        set_param("serial-cache-maintenance", 1); //0 is a stale-cache negative control only
-        set_param("denoiser-height", 16);
-        set_param("denoiser-width", 16);
-        set_param("denoiser-window", 4);
-        set_param("denoiser-channels", 4);
-        set_param("denoiser-seed", 1);
-        set_param("denoiser-pattern", "random");
-		set_param("bvh-preset", 0);
-		set_param("bvh-merging", 0);
+
+		//Synthetic denoiser
+		set_param("den-width", 32);
+		set_param("den-height", 32);
+		set_param("den-channels", 32);
+		set_param("den-passes", 1);
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -117,24 +115,12 @@ public:
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
 
-        if(get_string("workload") != "pt" && get_string("workload") != "denoiser" && get_string("workload") != "serial" && get_string("workload") != "parallel" && get_string("workload") != "rr-e-core")
-        {
-            printf("Error: workload must be pt, denoiser, serial, parallel or rr-e-core\n");
-            exit(1);
-        }
+		if(get_string("workload") != "pt" && get_string("workload") != "rr-e-core")
+		{
+			printf("Error: workload must be pt or rr-e-core\n");
+			exit(1);
+		}
 
-        if((get_string("workload") == "serial" || get_string("workload") == "parallel") &&
-           (get_int("frames") < 2 || get_int("frames") > 1024 ||
-            get_int("framebuffer-width") <= 0 || get_int("framebuffer-height") <= 0 ||
-            get_int("framebuffer-width") % 4 || get_int("framebuffer-height") % 8 ||
-            (get_int("serial-cache-maintenance") != 0 && get_int("serial-cache-maintenance") != 1)))
-        { printf("Error: serial requires frames 2..1024, positive PT dimensions divisible by 4x8, and cache policy 0 or 1\n"); exit(1); }
-        if(get_string("workload")=="serial" && get_int("serial-buffers")!=1 && get_int("serial-buffers")!=2)
-        { printf("Error: serial-buffers must be 1 or 2\n"); exit(1); }
-        if(get_string("workload") == "parallel" &&
-           (get_int("pt-share") < 1 || get_int("pt-share") > 99 ||
-            (get_string("parallel-split") != "tm" && get_string("parallel-split") != "thread")))
-        { printf("Error: parallel-split must be tm or thread; pt-share must be 1..99\n"); exit(1); }
 		set_param("arch-id", index_of(arch_names, get_string("arch-name"), "arch-name"));
 
 		int scene_id = -1;
@@ -148,6 +134,14 @@ public:
 		}
 		set_param("scene-id", scene_id);
 
+		//8x8 token windows, channels / 8 MLP branches
+		if(get_int("den-width") < 8 || get_int("den-width") % 8 || get_int("den-height") < 8 || get_int("den-height") % 8 ||
+			get_int("den-channels") < 8 || get_int("den-channels") % 8 || get_int("den-passes") < 1)
+		{
+			printf("Error: den-width, den-height and den-channels must be positive multiples of 8, den-passes at least 1\n");
+			exit(1);
+		}
+
 		camera = rtm::Camera(get_int("framebuffer-width"), get_int("framebuffer-height"),
 			scene_configs[scene_id].focal_length, scene_configs[scene_id].cam_pos, scene_configs[scene_id].cam_target);
 
@@ -157,6 +151,18 @@ public:
 	int get_int(const std::string& key) const { return find(key, Param::INT)->second.i; }
 	float get_float(const std::string& key) const { return find(key, Param::FLOAT)->second.f; }
 	std::string get_string(const std::string& key) const { return find(key, Param::STRING)->second.s; }
+
+	//Denoiser fields of the kernel arguments, shared by the simulator and the native kernel
+	template <typename KernelArgs>
+	void get_denoiser_config(KernelArgs& args) const
+	{
+		args.den_width = get_int("den-width");
+		args.den_height = get_int("den-height");
+		args.den_channels = get_int("den-channels");
+		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8; //as DLSS RR's levels
+		args.den_passes = get_int("den-passes");
+		args.den_regions = 2; //correct only once the barrier invalidates caches
+	}
 
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }
 	void set_param(const std::string& key, float value) { _params[key].type = Param::FLOAT; _params[key].f = value; }

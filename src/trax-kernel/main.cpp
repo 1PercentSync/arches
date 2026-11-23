@@ -4,13 +4,12 @@
 #include "intersect.hpp"
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
-#if !defined(__riscv) || defined(TRAX_ENABLE_RR_E)
+#ifdef TRAX_ENABLE_RR_E
 #include "rr-e.hpp"
 #endif
 
 #ifndef __riscv
 #include "sim-config.hpp"
-#include "synthetic-denoiser-host.hpp"
 #include "rr-e-host.hpp"
 #endif
 
@@ -54,7 +53,7 @@ static std::atomic_uint node_steps = 0;
 static std::atomic_uint prim_steps = 0;
 #endif
 
-inline static void pt_kernel(const TRaXKernelArgs& args, uint32_t* framebuffer)
+inline static void kernel(const TRaXKernelArgs& args)
 {
 	constexpr uint TILE_X = 4;
 	constexpr uint TILE_Y = 8;
@@ -129,64 +128,12 @@ inline static void pt_kernel(const TRaXKernelArgs& args, uint32_t* framebuffer)
 			ray.t_max = T_MAX;
 		}
 
-		framebuffer[fb_index] = encode_pixel(color);
+		args.framebuffer[fb_index] = encode_pixel(color);
 	#ifndef __riscv
 		node_steps += stats.node_steps;
 		prim_steps += stats.prim_steps;
 	#endif
 	}
-}
-
-inline static void kernel(const TRaXKernelArgs& args) { pt_kernel(args,args.framebuffer); }
-
-inline static void parallel_kernel(const TRaXKernelArgs& args)
-{
-    const uint32_t id=thrdid();
-    const auto& l=args.parallel;
-    const uint32_t tm=tm_index(id), tp=tp_index(id), slot=thread_index(id);
-    const bool pt=l.is_pt(tm,slot);
-    const uint32_t rank=pt ? 0 : l.den_rank(tm,tp,slot);
-    if(pt) pt_kernel(args,args.framebuffer);
-    barrier(); //startup: PT 0 ready, reset work index for PT 1
-    for(uint32_t frame=0;frame<args.frames;++frame)
-    {
-        if(pt)
-        {
-            if(frame+1<args.frames)
-                pt_kernel(args,((frame+1)&1) ? args.framebuffer_other : args.framebuffer);
-        }
-        else
-        {
-            const auto& a=(frame&1) ? args.denoiser_other : args.denoiser;
-            uint32_t count=0;
-            for(uint32_t task=rank;task<a.elements;task+=l.den_workers)
-            { denoiser_mix_element(a,task,1.0f+frame*0.125f); ++count; }
-            if(count) a.completed[2*rank]=count;
-            denoiser_barrier(); //PT continues; group fence neither waits for PT nor resets its counter
-            count=0;
-            for(uint32_t task=rank;task<a.elements;task+=l.den_workers)
-            { denoiser_project_element(a,task); ++count; }
-            if(count) a.completed[2*rank+1]=count;
-        }
-        barrier(); //join PT(frame+1) with denoiser(frame); includes final drain round
-    }
-}
-
-//One ELF and one persistent machine state. The denoiser owns the mix and frame-end barriers.
-inline static void serial_kernel(const TRaXKernelArgs& args)
-{
-    const uint32_t id = thrdid();
-    const auto& a = args.denoiser;
-    const uint32_t rank = denoiser_worker_rank(a, tm_index(id), tp_index(id), thread_index(id));
-    for(uint32_t frame = 0; frame < args.frames; ++frame)
-    {
-        const bool other=args.serial_buffers==2 && (frame&1);
-        const auto& current=other ? args.denoiser_other : args.denoiser;
-        pt_kernel(args,other ? args.framebuffer_other : args.framebuffer);
-        barrier();
-        //Changing the result at fixed addresses exposes stale intermediate cache lines.
-        run_synthetic_denoiser(current, rank, current.worker_count, 1.0f + frame * 0.125f);
-    }
 }
 
 inline static void mandelbrot(const TRaXKernelArgs& args)
@@ -255,6 +202,40 @@ inline static void barrier_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_DEN_ARGS
+//Built by `make riscv/den-args-test`: one pixel per value, the denoiser configuration, then its tokens, then its weights
+inline static void den_args_test(const TRaXKernelArgs& args)
+{
+	const uint32_t config[6] = {args.den_width, args.den_height, args.den_channels, args.den_heads, args.den_passes, args.den_regions};
+	const uint32_t num_tokens = args.den_regions * args.den_height * args.den_width * args.den_channels;
+	const uint32_t num_weights = args.den_passes * den_weight_count(args.den_channels, args.den_heads);
+	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	{
+		uint32_t i = index, value = 0;
+		if(i < 6) value = config[i];
+		else if((i -= 6) < num_tokens) value = ((const uint32_t*)args.den_tokens)[i];
+		else if((i -= num_tokens) < num_weights) value = ((const uint32_t*)args.den_weights)[i];
+		args.framebuffer[index] = value;
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_STACK
+//Built by `make riscv/stack-test`: fills TRAX_KERNEL_TEST_STACK bytes of stack and stores how many words read back intact
+inline static void stack_test(const TRaXKernelArgs& args)
+{
+	constexpr uint32_t WORDS = TRAX_KERNEL_TEST_STACK / 4;
+	volatile uint32_t words[WORDS];
+	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	{
+		for(uint32_t i = 0; i < WORDS; ++i) words[i] = index * 0x9e3779b1u + i;
+		uint32_t intact = 0;
+		for(uint32_t i = 0; i < WORDS; ++i) intact += words[i] == index * 0x9e3779b1u + i;
+		args.framebuffer[index] = intact;
+	}
+}
+#endif
+
 #ifdef __riscv 
 int main()
 {
@@ -262,15 +243,16 @@ int main()
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_DEN_ARGS
+	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_STACK
+	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif defined(TRAX_ENABLE_RR_E)
+	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_DENOISER
+	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
-    const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
-#ifdef TRAX_ENABLE_RR_E
-    if(args.workload == 4) {rr_e_kernel(args);return 0;}
-#endif
-    if(args.workload == 1) denoiser_kernel(args);
-    else if(args.workload == 2) serial_kernel(args);
-    else if(args.workload == 3) parallel_kernel(args);
-    else kernel(args);
+	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif
 	return 0;
 }
@@ -282,7 +264,6 @@ int main(int argc, char* argv[])
 	//simulator, so a native run and a simulated run are configured identically.
 	Arches::SimulationConfig sim_config;
 	sim_config.parse(argc, argv);
-
 
     if(sim_config.get_string("workload")=="rr-e-core") {
         try {
@@ -298,35 +279,11 @@ int main(int argc, char* argv[])
         } catch(const std::exception&e) {fprintf(stderr,"RR error: %s\n",e.what());return 1;}
     }
 
-    if(sim_config.get_string("workload") == "denoiser")
-    {
-        try
-        {
-        const uint32_t n = std::max(std::thread::hardware_concurrency(), 1u);
-        //Native thrdid() packs n as (n/64, n%64, 0); this topology recovers a dense rank.
-        Arches::DenoiserHost data(sim_config, n, 64, 1);
-        TRaXKernelArgs args{};
-        args.workload = 1;
-        args.denoiser = data.args;
-        set_native_barrier_threads(n);
-        std::vector<std::thread> workers;
-        for(uint32_t i = 1; i < n; ++i) workers.emplace_back(denoiser_kernel, std::cref(args));
-        denoiser_kernel(args);
-        for(auto& thread : workers) thread.join();
-        return data.validate(data.args, {}, "native") ? 0 : 1;
-        }
-        catch(const std::exception& e)
-        {
-            fprintf(stderr, "Error: %s\n", e.what());
-            return 1;
-        }
-    }
-
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string dataset_dir = sim_config.get_string("dataset-dir");
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
 
-	TRaXKernelArgs args{};
+	TRaXKernelArgs args;
 	args.framebuffer_width = sim_config.get_int("framebuffer-width");
 	args.framebuffer_height = sim_config.get_int("framebuffer-height");
 	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
@@ -335,6 +292,7 @@ int main(int argc, char* argv[])
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	args.max_bounces = sim_config.get_int("bounces");
+	sim_config.get_denoiser_config(args);
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
@@ -450,67 +408,31 @@ int main(int argc, char* argv[])
 	args.material_indices = mesh.material_indices.data();
 	args.materials = mesh.materials.data();
 
+	std::vector<float> den_tokens, den_weights;
+	generate_denoiser_buffers(args, den_tokens, den_weights);
+	args.den_tokens = den_tokens.data();
+	args.den_weights = den_weights.data();
+
 	printf("\nStarting Traversal\n");
 	auto start = std::chrono::high_resolution_clock::now();
 
 	std::vector<std::thread> threads;
 	uint thread_count = 1;
-	thread_count = std::max(std::thread::hardware_concurrency(), 3u) - 2u;
-    std::unique_ptr<Arches::DenoiserHost> serial_data, parallel_other;
-    std::vector<uint32_t> other_fb;
-    if(sim_config.get_string("workload") == "serial")
-    {
-        serial_data = std::make_unique<Arches::DenoiserHost>(sim_config, thread_count, 64, 1);
-        args.workload = 2;
-        args.frames = sim_config.get_int("frames");
-        args.denoiser = serial_data->args;
-        args.serial_buffers=sim_config.get_int("serial-buffers");
-        if(args.serial_buffers==2)
-        {
-            parallel_other=std::make_unique<Arches::DenoiserHost>(sim_config,thread_count,64,1);
-            args.denoiser_other=parallel_other->args;
-            other_fb.resize(args.framebuffer_size); args.framebuffer_other=other_fb.data();
-        }
-    }
-    if(sim_config.get_string("workload")=="parallel")
-    {
-        thread_count=32; //4 virtual TMs, 1 TP per TM, 8 slots; correctness only, no native timing comparison
-        set_native_topology(1,8);
-        args.parallel=Arches::make_parallel_layout(sim_config,4,1,8);
-        args.workload=3; args.frames=sim_config.get_int("frames");
-        serial_data=std::make_unique<Arches::DenoiserHost>(sim_config,args.parallel.den_workers,1,8);
-        parallel_other=std::make_unique<Arches::DenoiserHost>(sim_config,args.parallel.den_workers,1,8);
-        args.denoiser=serial_data->args; args.denoiser_other=parallel_other->args;
-        other_fb.resize(args.framebuffer_size); args.framebuffer_other=other_fb.data();
-        set_native_denoiser_threads(args.parallel.den_workers);
-    }
+	thread_count = max(std::thread::hardware_concurrency() - 2u, 1u);
 	set_native_barrier_threads(thread_count);
 #if TRAX_KERNEL_TEST_BARRIER
 	auto entry = barrier_test;
+#elif TRAX_KERNEL_TEST_DEN_ARGS
+	auto entry = den_args_test;
+#elif TRAX_KERNEL_DENOISER
+	auto entry = denoiser;
 #else
-	auto entry = args.workload == 3 ? parallel_kernel : args.workload == 2 ? serial_kernel : kernel;
+	auto entry = kernel;
 #endif
 	for (uint i = 1; i < thread_count; ++i) threads.emplace_back(entry, args);
 	entry(args);
 	for (uint i = 1; i < thread_count; ++i) threads[i - 1].join();
 
-    if(args.workload==3 || args.serial_buffers==2)
-    {
-        for(uint32_t slot=0;slot<2;++slot)
-        {
-            const uint32_t frame=args.frames-1-((args.frames-1-slot)&1);
-            const auto& a=slot ? args.denoiser_other : args.denoiser;
-            const auto& reference=slot ? *parallel_other : *serial_data;
-            if(!reference.validate(a,{},"native-parallel",false,1.0f+frame*0.125f)) return 1;
-        }
-        const bool odd=(args.frames-1)&1;
-        const auto& reference=odd ? *parallel_other : *serial_data;
-        if(!reference.validate(odd ? args.denoiser_other : args.denoiser,{},"native-parallel",true,
-                               1.0f+(args.frames-1)*0.125f)) return 1;
-        if(odd) std::copy(other_fb.begin(),other_fb.end(),fb_vec.begin());
-    }
-    else if(serial_data && !serial_data->validate(args.denoiser, {}, "native-serial", true,
-                                            1.0f + (args.frames - 1) * 0.125f)) return 1;
 	auto stop = std::chrono::high_resolution_clock::now();
 	auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(stop - start);
 	printf("Runtime: %dms\n", (uint)duration.count());

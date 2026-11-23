@@ -9,24 +9,32 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 HEADERS := $(wildcard *.hpp) $(wildcard ../../include/*.hpp) $(wildcard ../../include/rtm/*.hpp)
-KERNELS := kernel thrdid-test barrier-test denoiser serial parallel rr-e-core
-.PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS))
+KERNELS := kernel thrdid-test barrier-test denoiser den-args-test stack-test rr-e-core
+DUMPS := kernel.dump denoiser.dump
+STACK_TEST_BYTES ?= 49152
+.PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS) $(DUMPS))
 all: riscv
-riscv: $(RISCV_OUTPUT_DIR)/kernel
-riscv-dissasm: $(RISCV_OUTPUT_DIR)/kernel.dump
+riscv: $(addprefix $(RISCV_OUTPUT_DIR)/,kernel denoiser)
+riscv-dissasm: $(addprefix $(RISCV_OUTPUT_DIR)/,$(DUMPS))
 # Preserve the familiar target names while keeping generated files outside.
-$(foreach name,$(KERNELS),$(eval riscv/$(name): $(RISCV_OUTPUT_DIR)/$(name)))
+$(foreach name,$(KERNELS) $(DUMPS),$(eval riscv/$(name): $(RISCV_OUTPUT_DIR)/$(name)))
 $(RISCV_OUTPUT_DIR):
 	@mkdir -p "$@"
-$(RISCV_OUTPUT_DIR)/kernel $(RISCV_OUTPUT_DIR)/denoiser $(RISCV_OUTPUT_DIR)/serial $(RISCV_OUTPUT_DIR)/parallel: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+$(RISCV_OUTPUT_DIR)/kernel: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/thrdid-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_THRDID=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/barrier-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/denoiser: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_DENOISER=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/den-args-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_DEN_ARGS=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/stack-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_STACK=$(STACK_TEST_BYTES) -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/rr-e-core: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_ENABLE_RR_E=1 -fno-fast-math -ffp-contract=off -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/kernel.dump: $(RISCV_OUTPUT_DIR)/kernel
+$(RISCV_OUTPUT_DIR)/%.dump: $(RISCV_OUTPUT_DIR)/%
 	$(RISCV_OBJDUMP) -d -x "$<" > "$@"
 clean:
-	$(RM) $(addprefix $(RISCV_OUTPUT_DIR)/,$(KERNELS)) $(RISCV_OUTPUT_DIR)/kernel.dump
+	$(RM) $(addprefix $(RISCV_OUTPUT_DIR)/,$(KERNELS) $(DUMPS))

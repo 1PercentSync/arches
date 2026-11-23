@@ -1,35 +1,128 @@
 #pragma once
+#include "stdafx.hpp"
+
 #include "include.hpp"
 #include "custom-instr.hpp"
+#ifdef _MSC_VER
+#include <malloc.h>
+#endif
 
-//Every hardware thread participates in both barriers, including idle workers.
-//Serial mode reuses these addresses; its global mix barrier performs selective cache maintenance.
-inline void run_synthetic_denoiser(const SyntheticDenoiserArgs& a,
-                                   uint32_t rank, uint32_t workers, float scale = 1.0f)
+//Token index of key k of the window at (x0, y0): its 64 tokens row by row, then the 8 above, below, left and right of it.
+//A border token outside the grid is replaced by its mirror image about the edge token.
+inline static uint32_t den_key_token(uint32_t k, int32_t x0, int32_t y0, int32_t width, int32_t height)
 {
-    uint32_t count = 0;
-    for(uint32_t task = rank; task < a.elements; task += workers)
-    {
-        denoiser_mix_element(a, task, scale);
-        ++count;
-    }
-    if(count) a.completed[2 * rank] = count;
-    barrier();
-
-    count = 0;
-    for(uint32_t task = rank; task < a.elements; task += workers)
-    {
-        denoiser_project_element(a, task);
-        ++count;
-    }
-    if(count) a.completed[2 * rank + 1] = count;
-    barrier();
+	const int32_t i = k;
+	int32_t x, y;
+	if(i < 64)      x = x0 + i % 8,  y = y0 + i / 8;
+	else if(i < 72) x = x0 + i - 64, y = y0 - 1;
+	else if(i < 80) x = x0 + i - 72, y = y0 + 8;
+	else if(i < 88) x = x0 - 1,      y = y0 + i - 80;
+	else            x = x0 + 8,      y = y0 + i - 88;
+	if(x < 0) x = 1; else if(x >= width) x = width - 2;
+	if(y < 0) y = 1; else if(y >= height) y = height - 2;
+	return y * width + x;
 }
 
-inline void denoiser_kernel(const TRaXKernelArgs& args)
+//Copies n floats, a multiple of 8, from memory to the stack with 8 loads in flight at a time
+inline static void den_load(float* dst, const float* src, uint32_t n)
 {
-    const uint32_t id = thrdid();
-    const auto& a = args.denoiser;
-    const uint32_t rank = denoiser_worker_rank(a, tm_index(id), tp_index(id), thread_index(id));
-    run_synthetic_denoiser(a, rank, a.worker_count);
+	for(uint32_t i = 0; i < n; i += 8)
+	{
+		const float a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3], e = src[i + 4], f = src[i + 5], g = src[i + 6], h = src[i + 7];
+		dst[i] = a, dst[i + 1] = b, dst[i + 2] = c, dst[i + 3] = d, dst[i + 4] = e, dst[i + 5] = f, dst[i + 6] = g, dst[i + 7] = h;
+	}
+}
+
+//out[m][n] = dot product of row m of a and row n of b, rows of K floats, K a multiple of 8.
+//Walks pointers 8 products at a time: indexing with 32-bit counters costs 12 instructions a product, this about 3.
+inline static void den_dots(float* out, const float* a, uint32_t M, const float* b, uint32_t N, uint32_t K)
+{
+	for(const float* a_end = a + M * K; a < a_end; a += K)
+		for(const float* row = b, * b_end = b + N * K; row < b_end; row += K)
+		{
+			float acc = 0.0f;
+			for(const float* p = a, * q = row, * p_end = a + K; p < p_end; p += 8, q += 8)
+				acc += p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3] + p[4] * q[4] + p[5] * q[5] + p[6] * q[6] + p[7] * q[7];
+			*out++ = acc;
+		}
+}
+
+//The block on one window, reading the pass's input region and weight set.
+//Weight set, in reading order: the key norm's gain [C], the query/key and the value projections [32][C] each
+inline static void den_window(const TRaXKernelArgs& args, uint32_t pass, uint32_t window)
+{
+	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
+	const float* in = args.den_tokens + (pass % args.den_regions) * width * height * C;
+	const float* weights = args.den_weights + pass * den_weight_count(C, args.den_heads);
+	const int32_t x0 = 8 * (window % (width / 8)), y0 = 8 * (window / (width / 8));
+
+#ifdef _MSC_VER
+	auto* keys = static_cast<float*>(_alloca(96 * C * sizeof(float)));
+#else
+	float keys[96 * C];
+#endif
+	for(uint32_t k = 0; k < 96; ++k)
+		den_load(keys + k * C, in + den_key_token(k, x0, y0, width, height) * C, C);
+
+	//RMS norm of every key, times a gain per channel
+#ifdef _MSC_VER
+	auto* gain = static_cast<float*>(_alloca(C * sizeof(float)));
+#else
+	float gain[C];
+#endif
+	den_load(gain, weights, C); weights += C;
+	for(uint32_t k = 0; k < 96; ++k)
+	{
+		float* key = keys + k * C;
+		float sum = 0x1p-13f;
+		for(uint32_t c = 0; c < C; ++c) sum += key[c] * key[c];
+#ifdef _MSC_VER
+		const float scale = 1.0f / std::sqrt(sum);
+#else
+		const float scale = 1.0f / __builtin_sqrtf(sum);
+#endif
+		for(uint32_t c = 0; c < C; ++c) key[c] *= scale * gain[c];
+	}
+
+	//Query/key and value projections of every key: C channels to 32
+#ifdef _MSC_VER
+	auto* projection = static_cast<float*>(_alloca(32 * C * sizeof(float)));
+#else
+	float projection[32 * C];
+#endif
+	float qk[96 * 32], v[96 * 32];
+	den_load(projection, weights, 32 * C); weights += 32 * C;
+	den_dots(qk, keys, 96, projection, 32, C);
+	den_load(projection, weights, 32 * C); weights += 32 * C;
+	den_dots(v, keys, 96, projection, 32, C);
+
+	//The window's 64 tokens go to the pass's output region
+	float* out = args.den_tokens + ((pass + 1) % args.den_regions) * width * height * C;
+	for(uint32_t t = 0; t < 64; ++t)
+	{
+		float* token = out + ((y0 + t / 8) * width + x0 + t % 8) * C;
+		for(uint32_t c = 0; c < C; ++c) token[c] = keys[t * C + c] + qk[t * 32 + c % 32] - v[t * 32 + c % 32]; //the projections stand in for the rest of the block
+	}
+}
+
+//Synthetic denoiser: one Swin block over every 8x8 token window, den_passes times, a barrier after each pass
+inline static void denoiser(const TRaXKernelArgs& args)
+{
+	const uint32_t num_windows = (args.den_width / 8) * (args.den_height / 8);
+	for(uint32_t pass = 0; pass < args.den_passes; ++pass)
+	{
+		//fchthrd hands a TM 32 indices at a time, so one window per 32 indices spreads the windows over the TMs
+		for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
+		{
+			if(index % 32) continue;
+			den_window(args, pass, index / 32);
+		}
+		barrier();
+	}
+
+	//For checking: the last pass's output goes to the framebuffer, one float per pixel, as far as it fits
+	const uint32_t num_floats = args.den_width * args.den_height * args.den_channels;
+	const uint32_t* result = (const uint32_t*)(args.den_tokens + (args.den_passes % args.den_regions) * num_floats);
+	for(uint32_t index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+		if(index < num_floats) args.framebuffer[index] = result[index];
 }

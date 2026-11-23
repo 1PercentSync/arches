@@ -426,14 +426,8 @@ ext/
 # test kernels built by src/trax-kernel/makefile
 src/trax-kernel/riscv/thrdid-test
 src/trax-kernel/riscv/barrier-test
+src/trax-kernel/riscv/den-args-test
+src/trax-kernel/riscv/stack-test
 
-# Phase 4 generated kernel and experiment outputs
-src/trax-kernel/riscv/denoiser
+# Local experiment output
 results/
-denoiser-result.json
-serial-result.json
-src/trax-kernel/riscv/serial
-
-# Phase 6 generated workload
-src/trax-kernel/riscv/parallel
-parallel-result.json
