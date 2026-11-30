@@ -36,6 +36,9 @@ public:
 	bool track_parallel_issue{false};
 	std::atomic_uint parallel_issue_mask{0};
 	ParallelIssueCycles parallel_issue_cycles;
+    //Optional checker called once for an accepted architectural global store.
+    //Callbacks must be thread-safe; they add no simulated requests or cycles.
+    std::function<void(uint64_t, uint32_t)> global_store_observer;
     std::function<cycles_t(uint32_t)> barrier_observer;
     std::atomic_uint boundary_request{0}, boundary_done{0};
     uint32_t boundary_active{0};

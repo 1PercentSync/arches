@@ -404,6 +404,8 @@ void UnitTP::clock_fall()
 			{
 				req.flags.omit_cache = 0b1111;
 				simulator->stores_in_flight++;
+                if(simulator->global_store_observer)
+                    simulator->global_store_observer(req.vaddr, req.size);
 			}
             if(req.type==MemoryRequest::Type::LOAD && Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr))
                 req.flags.omit_cache=0b1111;

@@ -293,6 +293,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	sim_config.get_denoiser_config(args);
 	args.serial_frames = static_cast<uint32_t>(sim_config.get_int("serial-frames"));
 	args.serial_pt_only = static_cast<uint32_t>(sim_config.get_int("serial-pt-only"));
+	args.serial_buffers = static_cast<uint32_t>(sim_config.get_int("serial-buffers"));
 	if(parallel)
 	{
 		args.parallel_layout = make_parallel_layout(sim_config, num_tms, num_tps, num_threads);
@@ -353,8 +354,9 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 		mesh.materials[i].albedo_texture.texels = nullptr;  // to not free device memory textures
 
+	const bool double_buffered = parallel || (workload == "pt" && args.serial_buffers == 2);
 	uint64_t den_values = 0;
-	if(parallel)
+	if(double_buffered)
 	{
 		constexpr uint64_t readback_bytes = 256ull << 20;
 		const uint64_t den_area = uint64_t(args.den_width) * args.den_height;
@@ -373,7 +375,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	generate_denoiser_buffers(args, den_tokens, den_weights);
 	args.den_tokens = write_vector(drams, xbar, 256, den_tokens, heap_address);
 	args.den_weights = write_vector(drams, xbar, 256, den_weights, heap_address);
-	if(parallel)
+	if(double_buffered)
 	{
 		heap_address = align_to(page_size, heap_address);
 		args.parallel_framebuffer_alt = reinterpret_cast<uint32_t*>(heap_address);
@@ -719,10 +721,20 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	std::vector<uint8_t> vec_mem;
 	vec_mem.resize(256 << 20);
 
-	paddr_t heap_address = elf.load(vec_mem.data());
+    const paddr_t elf_end = elf.load(vec_mem.data());
+    paddr_t heap_address = elf_end;
+    const paddr_t requested_heap = static_cast<paddr_t>(sim_config.get_int("heap-base"));
+    if(requested_heap)
+    {
+        if(requested_heap < elf_end || requested_heap % partition_stride || requested_heap >= (256ull << 20))
+            throw std::invalid_argument("heap-base must be partition-aligned, after the ELF, and below the readback limit");
+        heap_address = requested_heap;
+    }
+    printf("Workload heap base: %llu; ELF end: %llu\n",
+        (unsigned long long)heap_address, (unsigned long long)elf_end);
 
 	printf("Occupancy: %u threads/TP\n", num_threads);
-	for(uint addr = 0; addr < heap_address; addr += partition_stride)
+	for(uint addr = 0; addr < elf_end; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_write(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
 	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, num_tms, num_tps, num_threads);
@@ -959,6 +971,54 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		append_cache("l1", now.l1, before.l1);
 		append_cache("l2", now.l2, before.l2);
 	};
+
+    //Verify which output slot actually receives stores. Counting only total DRAM
+    //writes would miss a stale ELF that still writes slot A on every frame.
+    struct OutputStores
+    {
+        uint64_t begin;
+        std::vector<std::atomic_uint32_t> words;
+        OutputStores(uint64_t address, size_t count) : begin(address), words(count)
+        { for(auto& word : words) word.store(0, std::memory_order_relaxed); }
+    };
+    std::vector<OutputStores> serial_outputs;
+    std::atomic_bool invalid_output_store{false};
+    if(sim_config.get_int("serial-stats"))
+    {
+        const size_t values = size_t(kernel_args.den_width) * kernel_args.den_height * kernel_args.den_channels;
+        serial_outputs.reserve(2 * kernel_args.serial_buffers);
+        for(uint32_t slot = 0; slot < kernel_args.serial_buffers; ++slot)
+        {
+            serial_outputs.emplace_back((uint64_t)m1_framebuffer(kernel_args, slot, kernel_args.serial_buffers), kernel_args.framebuffer_size);
+            serial_outputs.emplace_back((uint64_t)m1_denoiser_output(kernel_args, slot, kernel_args.serial_buffers), values);
+        }
+        simulator.global_store_observer = [&](uint64_t address, uint32_t size)
+        {
+            for(auto& output : serial_outputs)
+                if(address >= output.begin && address - output.begin < output.words.size() * 4ull)
+                {
+                    if(size != 4 || (address - output.begin) % 4)
+                        invalid_output_store.store(true, std::memory_order_relaxed);
+                    else output.words[(address - output.begin) / 4].fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+        };
+    }
+    const auto output_hash = [&](uint64_t address, size_t bytes)
+    {
+        std::vector<uint8_t> data(bytes);
+        for(size_t at = 0; at < bytes;)
+        {
+            const auto addr = address + at;
+            const size_t count = std::min<size_t>(bytes - at, partition_stride - addr % partition_stride);
+            drams[xbar.get_partition(addr)]->direct_read(data.data() + at, count, xbar.strip_partition_bits(addr));
+            at += count;
+        }
+        uint64_t hash = 1469598103934665603ull;
+        for(const auto byte : data) { hash ^= byte; hash *= 1099511628211ull; }
+        return hash;
+    };
+
 	const bool serial_stats = sim_config.get_int("serial-stats") != 0;
 	uint32_t serial_boundaries = 0;
 	if(serial_stats)
@@ -982,12 +1042,30 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				throw std::runtime_error(std::string("Unexpected DRAM write count in serial ") + phase +
 					" phase: expected " + std::to_string(expected_stores) + ", observed " + std::to_string(stores));
 
+            const uint32_t frame = (generation - 1u) / 2u;
+            const uint32_t slot = m1_frame_slot(frame, kernel_args.serial_buffers);
+            const int active_output = pt_phase ? int(2 * slot) : den_phase ? int(2 * slot + 1) : -1;
+            if(invalid_output_store.exchange(false))
+                throw std::runtime_error("Serial output store size/alignment mismatch");
+            for(size_t range = 0; range < serial_outputs.size(); ++range)
+                for(auto& word : serial_outputs[range].words)
+                    if(word.exchange(0, std::memory_order_relaxed) != (int(range) == active_output ? 1u : 0u))
+                        throw std::runtime_error("Serial output coverage/slot mismatch at frame " + std::to_string(frame));
+            const uint64_t address = pt_phase
+                ? (uint64_t)m1_framebuffer(kernel_args, frame, kernel_args.serial_buffers)
+                : (uint64_t)m1_denoiser_output(kernel_args, frame, kernel_args.serial_buffers);
+            const size_t output_bytes = pt_phase ? size_t(kernel_args.framebuffer_size) * 4
+                : den_phase ? size_t(kernel_args.den_width) * kernel_args.den_height * kernel_args.den_channels * 4 : 0;
+
 			std::ostringstream row;
 			row << "Serial phase: mode=" << (pt_only ? "pt-only" : "mixed")
 				<< " frame=" << (generation - 1) / 2 << " phase=" << phase
 				<< " start_cycle=" << previous.cycle << " end_cycle=" << now.cycle << " cycles=" << now.cycle - previous.cycle
 				<< " pixels=" << pixels << " windows=" << windows << " rt_rays=" << now.rays - previous.rays
-				<< " dram_stores=" << stores;
+				<< " dram_stores=" << stores
+                << " buffer_count=" << kernel_args.serial_buffers << " buffer_slot=" << slot
+                << " coverage_verified=1 output_address=" << address
+                << " output_hash=" << (output_bytes ? output_hash(address, output_bytes) : 0);
 			append_workload_traffic(row, now, previous);
 			std::cout << row.str() << '\n';
 
@@ -1201,8 +1279,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(!run_rr)
 	{
 		stbi_flip_vertically_on_write(true);
-		const auto* last_pt = run_parallel && ((kernel_args.parallel_frames - 1u) & 1u)
-			? kernel_args.parallel_framebuffer_alt : kernel_args.framebuffer;
+        const auto* last_pt = run_parallel
+            ? m1_framebuffer(kernel_args, kernel_args.parallel_frames - 1u, 2)
+            : serial_stats ? m1_framebuffer(kernel_args, kernel_args.serial_frames - 1u, kernel_args.serial_buffers)
+                           : kernel_args.framebuffer;
 		const auto* framebuffer = vec_mem.data() + reinterpret_cast<uintptr_t>(last_pt);
 		stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0);
 		if(run_work_test)

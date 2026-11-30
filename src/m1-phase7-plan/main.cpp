@@ -68,7 +68,7 @@ void print_parallel_case(const PlanConfig& cfg, uint32_t threads,
     const ParallelLayout layout{cfg.tms, cfg.tps, threads, split, pt};
     const auto mode = by_tm ? "tm" : "thread";
     std::cout << ",\n    {\"id\":\"" << mode << '-' << share
-              << "\",\"mode\":\"" << mode << "\",\"baseline\":\"serial\""
+              << "\",\"mode\":\"" << mode << "\",\"baseline\":\"serial-2\",\"buffer_count\":2"
               << ",\"requested_pt_share_percent\":" << share
               << ",\"allocation_units\":" << units << ",\"pt_units\":" << pt
               << ",\"denoiser_units\":" << units - pt
@@ -80,7 +80,7 @@ void print_parallel_case(const PlanConfig& cfg, uint32_t threads,
 
 int main(int argc, char** argv) {
     if(argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Phase 7.1 configuration planner; does not run the simulator.\n"
+        std::cout << "Phase 7 configuration planner; does not run the simulator.\n"
                   << "Options: --num-tms=46 --tps-per-tm=64 --preset-threads=8 --max-threads=4\n"
                   << "Topology is declared, not measured. JSON is written to stdout.\n";
         return 0;
@@ -93,30 +93,39 @@ int main(int argc, char** argv) {
         validate_distinct_partitions(threads, "thread");
         const auto workers = cfg.tms * cfg.tps * threads;
         std::cout.precision(12);
-        std::cout << "{\n  \"schema_version\":1,\"phase\":\"7.1\","
+        std::cout << "{\n  \"schema_version\":1,\"phase\":\"7.2\","
                   << "\"status\":\"configuration-only\",\"simulation_executed\":false,"
-                  << "\"execution_ready\":false,\"baseline_validation\":\"pending-7.2\",\n"
+                  << "\"execution_ready\":false,\"baseline_validation\":\"structural-checks-only;runtime-comparison-pending-7.3\",\n"
                   << "  \"workload\":\"M1-synthetic-denoiser\",\n"
                   << "  \"profile\":{\"id\":\"phase6-small-candidate\","
                   << "\"scene\":\"cornell-box\",\"pt_width\":16,\"pt_height\":16,"
                   << "\"bounces\":2,\"frames\":3,\"den_width\":16,\"den_height\":16,"
-                  << "\"den_channels\":8,\"den_passes\":1,\"den_window\":8},\n"
+                  << "\"den_channels\":8,\"den_passes\":1,\"den_window\":8,\"heap_base\":1048576},\n"
                   << "  \"hardware\":{\"verification\":\"declared-not-runtime-probed\","
                   << "\"num_tms\":" << cfg.tms << ",\"tps_per_tm\":" << cfg.tps
                   << ",\"preset_threads_per_tp\":" << cfg.preset_threads
                   << ",\"max_threads\":" << cfg.max_threads
                   << ",\"effective_threads_per_tp\":" << threads << "},\n"
-                  << "  \"cases\":[\n    {\"id\":\"serial\",\"mode\":\"serial\","
-                  << "\"baseline\":\"serial\",\"allocation\":\"full-machine-in-sequence\","
-                  << "\"requested_pt_share_percent\":null,\"actual_pt_share_percent\":null,"
-                  << "\"pt_workers\":" << workers << ",\"denoiser_workers\":" << workers << '}';
+                  << "  \"comparison_contract\":{\"primary_baseline\":\"serial-2\","
+                  << "\"control\":\"serial-1\",\"immutable_input_and_weights\":true,"
+                  << "\"pt_frames\":3,\"denoiser_frames\":3,\"pt_pixels\":768,\"denoiser_windows\":12},\n"
+                  << "  \"cases\":[";
+        for(uint32_t buffers = 1; buffers <= 2; ++buffers) {
+            if(buffers > 1) std::cout << ',';
+            std::cout << "\n    {\"id\":\"serial-" << buffers << "\",\"mode\":\"serial\","
+                      << "\"baseline\":\"serial-2\",\"buffer_count\":" << buffers
+                      << ",\"control_only\":" << (buffers == 1 ? "true" : "false")
+                      << ",\"allocation\":\"full-machine-in-sequence\","
+                      << "\"requested_pt_share_percent\":null,\"actual_pt_share_percent\":null,"
+                      << "\"pt_workers\":" << workers << ",\"denoiser_workers\":" << workers << '}';
+        }
         for(const auto split : {ParallelSplit::ByTM, ParallelSplit::ByThread})
             for(const auto share : shares)
                 print_parallel_case(cfg, threads, split, share);
         std::cout << "\n  ]\n}\n";
         return 0;
     } catch(const std::exception& error) {
-        std::cerr << "Phase 7.1 plan rejected: " << error.what() << '\n';
+        std::cerr << "Phase 7 plan rejected: " << error.what() << '\n';
         return 2;
     }
 }

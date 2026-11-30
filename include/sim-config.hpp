@@ -81,6 +81,7 @@ public:
 		set_param("bounces", 0);
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
+		set_param("heap-base", 0); //0: follow ELF; experiments may pin an aligned base.
 		set_param("stack-size", 0); //0: the hardware preset's bytes of stack per thread
 		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
 
@@ -101,6 +102,7 @@ public:
 		set_param("serial-frames", 2);
 		set_param("serial-pt-only", 0);
 		set_param("serial-stats", 0);
+		set_param("serial-buffers", 1); //Mutable output slots; immutable input/weights remain shared.
 		set_param("parallel-split", "tm");
 		set_param("pt-share", 50);
 		set_param("parallel-frames", 3);
@@ -121,6 +123,11 @@ public:
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
 
+        if(get_int("heap-base") < 0)
+        {
+            printf("Error: heap-base must be nonnegative\n");
+            exit(1);
+        }
 		const auto workload = get_string("workload");
 		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test" && workload != "parallel-work-test" && workload != "parallel")
 		{
@@ -147,6 +154,17 @@ public:
 			exit(1);
 		}
 
+        const int serial_buffers = get_int("serial-buffers");
+        if(serial_buffers != 1 && serial_buffers != 2)
+        {
+            printf("Error: serial-buffers must be 1 or 2\n");
+            exit(1);
+        }
+        if(serial_buffers == 2 && (workload != "pt" || get_int("serial-stats") != 1))
+        {
+            printf("Error: serial-buffers=2 requires the serial ELF under workload=pt and serial-stats=1\n");
+            exit(1);
+        }
 		const int serial_pt_only = get_int("serial-pt-only");
 		const int serial_stats = get_int("serial-stats");
 		if(serial_pt_only < 0 || serial_pt_only > 1 || serial_stats < 0 || serial_stats > 1)

@@ -64,7 +64,24 @@ struct TRaXKernelArgs
 	uint32_t parallel_frames;
 	uint32_t* parallel_framebuffer_alt;
 	float* parallel_den_output_alt;
+    uint32_t serial_buffers; //Appended: 1 legacy control, 2 matched mutable-output slots.
 };
+
+inline uint32_t m1_frame_slot(uint32_t frame, uint32_t buffers)
+{
+    return buffers == 2 ? (frame & 1u) : 0u;
+}
+
+inline uint32_t* m1_framebuffer(const TRaXKernelArgs& args, uint32_t frame, uint32_t buffers)
+{
+    return m1_frame_slot(frame, buffers) ? args.parallel_framebuffer_alt : args.framebuffer;
+}
+
+inline float* m1_denoiser_output(const TRaXKernelArgs& args, uint32_t frame, uint32_t buffers)
+{
+    const size_t values = size_t(args.den_width) * args.den_height * args.den_channels;
+    return m1_frame_slot(frame, buffers) ? args.parallel_den_output_alt : args.den_tokens + values;
+}
 
 inline uint64_t denoiser_window_count(const TRaXKernelArgs& args)
 {

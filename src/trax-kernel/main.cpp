@@ -133,10 +133,15 @@ inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer
 #endif
 }
 
+inline static void pt_pass(const TRaXKernelArgs& args, uint32_t* framebuffer)
+{
+    for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+        trace_pixel(args, framebuffer, index);
+}
+
 inline static void kernel(const TRaXKernelArgs& args)
 {
-	for (uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
-		trace_pixel(args, args.framebuffer, index);
+    pt_pass(args, args.framebuffer);
 }
 
 inline static void mandelbrot(const TRaXKernelArgs& args)
@@ -278,7 +283,6 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 	const uint32_t id = thrdid();
 	const auto worker = layout.worker(tm_index(id), tp_index(id), thread_index(id));
 	const auto work = layout.work(worker);
-	const size_t num_floats = size_t(args.den_width) * args.den_height * args.den_channels;
 	const uint32_t windows = static_cast<uint32_t>(denoiser_window_count(args));
 
 	//Start with PT alone, then overlap PT(r) with denoising(r-1), and finish with denoising alone.
@@ -286,7 +290,7 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 	{
 		if(worker.is_pt && round < frames && work.first < args.framebuffer_size)
 		{
-			uint32_t* framebuffer = (round & 1u) ? args.parallel_framebuffer_alt : args.framebuffer;
+			uint32_t* framebuffer = m1_framebuffer(args, round, 2);
 			mark_parallel_issue<ParallelIssueRole::PT>();
 			for(uint32_t pixel = work.first; pixel < args.framebuffer_size; pixel += work.stride)
 				trace_pixel(args, framebuffer, pixel);
@@ -295,7 +299,7 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 		if(!worker.is_pt && round > 0 && work.first < windows)
 		{
 			const uint32_t frame = round - 1u;
-			float* output = (frame & 1u) ? args.parallel_den_output_alt : args.den_tokens + num_floats;
+			float* output = m1_denoiser_output(args, frame, 2);
 			const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, output};
 			mark_parallel_issue<ParallelIssueRole::Denoiser>();
 			for(uint32_t window = work.first; window < windows; window += work.stride)
@@ -329,17 +333,17 @@ int main()
 	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
 	const uint32_t frames = args.serial_frames;
 	const bool pt_only = args.serial_pt_only != 0;
-	const size_t num_floats = size_t(args.den_width) * args.den_height * args.den_channels;
-	//Every frame reads the same tokens and weights. The output region is never a kernel input.
-	//Stores bypass the read caches, so draining them at the barrier is enough for this layout.
-	const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, args.den_tokens + num_floats};
-	for(uint32_t frame = 0; frame < frames; ++frame)
-	{
-		kernel(args);
-		barrier();
-		if(!pt_only) denoiser_pass(args, buffers);
-		barrier();
-	}
+    //Inputs and weights remain immutable and shared, matching the parallel workload.
+    //Only PT and denoiser outputs alternate; no new cache flush or barrier is added.
+    for(uint32_t frame = 0; frame < frames; ++frame)
+    {
+        pt_pass(args, m1_framebuffer(args, frame, args.serial_buffers));
+        barrier();
+        if(!pt_only)
+            denoiser_pass(args, {args.den_tokens, args.den_weights,
+                                m1_denoiser_output(args, frame, args.serial_buffers)});
+        barrier();
+    }
 #elif TRAX_KERNEL_DENOISER
 	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
