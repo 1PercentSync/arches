@@ -9,6 +9,8 @@
 #include "rr-e-host.hpp"
 
 #include <bit>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 
 namespace Arches {
@@ -981,20 +983,22 @@ static void run_sim_trax(SimulationConfig& sim_config)
         OutputStores(uint64_t address, size_t count) : begin(address), words(count)
         { for(auto& word : words) word.store(0, std::memory_order_relaxed); }
     };
-    std::vector<OutputStores> serial_outputs;
+    std::vector<OutputStores> mixed_outputs;
     std::atomic_bool invalid_output_store{false};
-    if(sim_config.get_int("serial-stats"))
+    const bool check_mixed_outputs = sim_config.get_int("serial-stats") || run_parallel;
+    const uint32_t mutable_buffers = run_parallel ? 2u : kernel_args.serial_buffers;
+    if(check_mixed_outputs)
     {
         const size_t values = size_t(kernel_args.den_width) * kernel_args.den_height * kernel_args.den_channels;
-        serial_outputs.reserve(2 * kernel_args.serial_buffers);
-        for(uint32_t slot = 0; slot < kernel_args.serial_buffers; ++slot)
+        mixed_outputs.reserve(2 * mutable_buffers);
+        for(uint32_t slot = 0; slot < mutable_buffers; ++slot)
         {
-            serial_outputs.emplace_back((uint64_t)m1_framebuffer(kernel_args, slot, kernel_args.serial_buffers), kernel_args.framebuffer_size);
-            serial_outputs.emplace_back((uint64_t)m1_denoiser_output(kernel_args, slot, kernel_args.serial_buffers), values);
+            mixed_outputs.emplace_back((uint64_t)m1_framebuffer(kernel_args, slot, mutable_buffers), kernel_args.framebuffer_size);
+            mixed_outputs.emplace_back((uint64_t)m1_denoiser_output(kernel_args, slot, mutable_buffers), values);
         }
         simulator.global_store_observer = [&](uint64_t address, uint32_t size)
         {
-            for(auto& output : serial_outputs)
+            for(auto& output : mixed_outputs)
                 if(address >= output.begin && address - output.begin < output.words.size() * 4ull)
                 {
                     if(size != 4 || (address - output.begin) % 4)
@@ -1004,7 +1008,24 @@ static void run_sim_trax(SimulationConfig& sim_config)
                 }
         };
     }
-    const auto output_hash = [&](uint64_t address, size_t bytes)
+    const auto verify_output_stores = [&](int pt_slot, int den_slot)
+    {
+        if(invalid_output_store.exchange(false))
+            throw std::runtime_error("Mixed output store size/alignment mismatch");
+        for(size_t range = 0; range < mixed_outputs.size(); ++range)
+        {
+            const int expected_slot = range % 2 == 0 ? pt_slot : den_slot;
+            const uint32_t expected = int(range / 2) == expected_slot ? 1u : 0u;
+            for(auto& word : mixed_outputs[range].words)
+                if(word.exchange(0, std::memory_order_relaxed) != expected)
+                    throw std::runtime_error("Mixed output coverage/slot mismatch");
+        }
+    };
+    const auto snapshot_name = [](const char* kind, uint32_t frame)
+    { return std::string(kind) + "-frame-" + std::to_string(frame) + ".bin"; };
+    const std::filesystem::path snapshot_dir(sim_config.get_string("m1-snapshot-dir"));
+    if(!snapshot_dir.empty()) std::filesystem::create_directories(snapshot_dir);
+    const auto output_hash = [&](uint64_t address, size_t bytes, const std::string& filename)
     {
         std::vector<uint8_t> data(bytes);
         for(size_t at = 0; at < bytes;)
@@ -1014,10 +1035,55 @@ static void run_sim_trax(SimulationConfig& sim_config)
             drams[xbar.get_partition(addr)]->direct_read(data.data() + at, count, xbar.strip_partition_bits(addr));
             at += count;
         }
+        if(!snapshot_dir.empty())
+        {
+            std::ofstream out(snapshot_dir / filename, std::ios::binary);
+            if(!out || !out.write(reinterpret_cast<const char*>(data.data()), data.size()))
+                throw std::runtime_error("Cannot write M1 raw snapshot");
+        }
         uint64_t hash = 1469598103934665603ull;
         for(const auto byte : data) { hash ^= byte; hash *= 1099511628211ull; }
         return hash;
     };
+
+    if(check_mixed_outputs)
+    {
+        const size_t values = size_t(kernel_args.den_width) * kernel_args.den_height * kernel_args.den_channels;
+        const uint64_t input_hash = output_hash((uint64_t)kernel_args.den_tokens, values * 4, "input.bin");
+        const uint64_t weights_hash = output_hash((uint64_t)kernel_args.den_weights,
+            size_t(kernel_args.den_passes) * den_weight_count(kernel_args.den_channels, kernel_args.den_heads) * 4, "weights.bin");
+        std::ostringstream metadata;
+        metadata << "{\"schema_version\":1,\"mode\":\""
+                 << (run_parallel ? sim_config.get_string("parallel-split") : "serial") << "\""
+                 << ",\"frames\":" << (run_parallel ? kernel_args.parallel_frames : kernel_args.serial_frames)
+                 << ",\"buffer_count\":" << mutable_buffers
+                 << ",\"pt_width\":" << kernel_args.framebuffer_width << ",\"pt_height\":" << kernel_args.framebuffer_height
+                 << ",\"bounces\":" << kernel_args.max_bounces
+                 << ",\"den_width\":" << kernel_args.den_width << ",\"den_height\":" << kernel_args.den_height
+                 << ",\"den_channels\":" << kernel_args.den_channels << ",\"den_heads\":" << kernel_args.den_heads
+                 << ",\"den_passes\":" << kernel_args.den_passes
+                 << ",\"num_tms\":" << num_tms << ",\"tps_per_tm\":" << num_tps << ",\"threads_per_tp\":" << num_threads
+                 << ",\"core_clock_hz\":" << uint64_t(core_clock) << ",\"dram_clock_hz\":" << uint64_t(dram_clock)
+                 << ",\"l1_bytes_per_tm\":" << l1d_config.size << ",\"l2_bytes\":" << l2_config.size * num_partitions
+                 << ",\"stack_bytes_per_thread\":" << stack_size
+                 << ",\"requested_heap_base\":" << sim_config.get_int("heap-base") << ",\"elf_end\":" << elf_end
+                 << ",\"heap_end\":" << heap_address
+                 << ",\"framebuffer0_address\":" << (uint64_t)m1_framebuffer(kernel_args, 0, mutable_buffers)
+                 << ",\"framebuffer1_address\":" << (uint64_t)m1_framebuffer(kernel_args, 1, mutable_buffers)
+                 << ",\"denoiser0_address\":" << (uint64_t)m1_denoiser_output(kernel_args, 0, mutable_buffers)
+                 << ",\"denoiser1_address\":" << (uint64_t)m1_denoiser_output(kernel_args, 1, mutable_buffers)
+                 << ",\"input_address\":" << (uint64_t)kernel_args.den_tokens << ",\"weights_address\":" << (uint64_t)kernel_args.den_weights
+                 << ",\"input_hash\":" << input_hash << ",\"weights_hash\":" << weights_hash
+                 << ",\"pt_workers\":" << (run_parallel ? kernel_args.parallel_layout.pt_worker_count() : num_tms * num_tps * num_threads)
+                 << ",\"denoiser_workers\":" << (run_parallel ? kernel_args.parallel_layout.denoiser_worker_count() : num_tms * num_tps * num_threads)
+                 << '}';
+        std::cout << "M1 workload: " << metadata.str() << '\n';
+        if(!snapshot_dir.empty())
+        {
+            std::ofstream out(snapshot_dir / "layout.json");
+            if(!out || !(out << metadata.str() << '\n')) throw std::runtime_error("Cannot write M1 layout snapshot");
+        }
+    }
 
 	const bool serial_stats = sim_config.get_int("serial-stats") != 0;
 	uint32_t serial_boundaries = 0;
@@ -1044,13 +1110,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
             const uint32_t frame = (generation - 1u) / 2u;
             const uint32_t slot = m1_frame_slot(frame, kernel_args.serial_buffers);
-            const int active_output = pt_phase ? int(2 * slot) : den_phase ? int(2 * slot + 1) : -1;
-            if(invalid_output_store.exchange(false))
-                throw std::runtime_error("Serial output store size/alignment mismatch");
-            for(size_t range = 0; range < serial_outputs.size(); ++range)
-                for(auto& word : serial_outputs[range].words)
-                    if(word.exchange(0, std::memory_order_relaxed) != (int(range) == active_output ? 1u : 0u))
-                        throw std::runtime_error("Serial output coverage/slot mismatch at frame " + std::to_string(frame));
+            verify_output_stores(pt_phase ? int(slot) : -1, den_phase ? int(slot) : -1);
             const uint64_t address = pt_phase
                 ? (uint64_t)m1_framebuffer(kernel_args, frame, kernel_args.serial_buffers)
                 : (uint64_t)m1_denoiser_output(kernel_args, frame, kernel_args.serial_buffers);
@@ -1065,7 +1125,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				<< " dram_stores=" << stores
                 << " buffer_count=" << kernel_args.serial_buffers << " buffer_slot=" << slot
                 << " coverage_verified=1 output_address=" << address
-                << " output_hash=" << (output_bytes ? output_hash(address, output_bytes) : 0);
+                << " output_hash=" << (output_bytes ? output_hash(address, output_bytes, snapshot_name(pt_phase ? "pt" : "den", frame)) : 0);
 			append_workload_traffic(row, now, previous);
 			std::cout << row.str() << '\n';
 
@@ -1095,6 +1155,15 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			if(stores != expected_stores || now.dram.bytes_written - previous.dram.bytes_written != expected_stores * sizeof(float))
 				throw std::runtime_error("Unexpected DRAM write count in parallel round " + std::to_string(round));
 
+            const int pt_slot = pt_frame < 0 ? -1 : pt_frame % 2;
+            const int den_slot = den_frame < 0 ? -1 : den_frame % 2;
+            verify_output_stores(pt_slot, den_slot);
+            const uint64_t pt_address = pt_frame < 0 ? 0 : (uint64_t)m1_framebuffer(kernel_args, pt_frame, 2);
+            const uint64_t den_address = den_frame < 0 ? 0 : (uint64_t)m1_denoiser_output(kernel_args, den_frame, 2);
+            const uint64_t pt_hash = pt_frame < 0 ? 0 : output_hash(pt_address, size_t(kernel_args.framebuffer_size) * 4, snapshot_name("pt", pt_frame));
+            const uint64_t den_hash = den_frame < 0 ? 0 : output_hash(den_address,
+                size_t(kernel_args.den_width) * kernel_args.den_height * kernel_args.den_channels * 4, snapshot_name("den", den_frame));
+
 			const auto issue = simulator.parallel_issue_cycles;
 			const auto pt_issue = issue.pt - previous_issue.pt;
 			const auto denoiser_issue = issue.denoiser - previous_issue.denoiser;
@@ -1108,7 +1177,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				<< " pixels=" << pixels << " windows=" << windows << " stores=" << stores
 				<< " start_cycle=" << previous.cycle << " end_cycle=" << now.cycle << " cycles=" << now.cycle - previous.cycle
 				<< " pt_issue_cycles=" << pt_issue << " denoiser_issue_cycles=" << denoiser_issue
-				<< " overlap_issue_cycles=" << overlap_issue << " rt_rays=" << now.rays - previous.rays;
+				<< " overlap_issue_cycles=" << overlap_issue << " rt_rays=" << now.rays - previous.rays
+                << " buffer_count=2 coverage_verified=1 pt_output_address=" << pt_address
+                << " den_output_address=" << den_address << " pt_output_hash=" << pt_hash << " den_output_hash=" << den_hash;
 			append_workload_traffic(row, now, previous);
 			std::cout << row.str() << '\n';
 
