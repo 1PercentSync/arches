@@ -180,7 +180,7 @@ static ParallelLayout make_parallel_layout(const SimulationConfig& config, uint3
 		throw std::invalid_argument(split == ParallelSplit::ByTM ? "TM split requires at least two TMs"
 			: "Thread split requires at least two threads per TP");
 	const uint32_t pt_share = config.get_int("pt-share");
-	const uint32_t pt_units = std::clamp((units * pt_share + 50u) / 100u, 1u, units - 1u);
+	const uint32_t pt_units = parallel_pt_units(units, pt_share);
 	return {tms, tps, threads, split, pt_units};
 }
 

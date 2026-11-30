@@ -26,6 +26,15 @@ struct ParallelWork
 	uint32_t stride;
 };
 
+// Preconditions: units >= 2 and 1 <= requested_percent <= 99.
+// Keep planning and simulation on the same integer allocation rule.
+constexpr uint32_t parallel_pt_units(uint32_t units, uint32_t requested_percent)
+{
+    const uint32_t rounded = static_cast<uint32_t>(
+        (uint64_t(units) * requested_percent + 50u) / 100u);
+    return rounded < 1u ? 1u : (rounded >= units ? units - 1u : rounded);
+}
+
 //Host and kernel use the same layout. pt_units counts either TMs or thread slots per TP.
 struct ParallelLayout
 {

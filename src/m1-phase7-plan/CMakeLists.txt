@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(arches_phase7_plan LANGUAGES CXX)
+endif()
+
+add_executable(m1-phase7-plan main.cpp)
+target_include_directories(m1-phase7-plan PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+target_compile_features(m1-phase7-plan PRIVATE cxx_std_20)
+set_target_properties(m1-phase7-plan PROPERTIES FOLDER "Applications")
+if(COMMAND arches_set_output_dirs)
+  arches_set_output_dirs(m1-phase7-plan)
+endif()
