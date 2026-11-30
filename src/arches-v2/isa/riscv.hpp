@@ -559,4 +559,13 @@ extern InstructionInfo const isa_OP_0x68_FP[4];
 #define IMPL_NONE [](Instruction const& instr, ExecutionItem* /*unit*/) -> void { throw ErrNoSuchInstr (instr); }
 #define IMPL_NOTI [](Instruction const& instr, ExecutionItem* /*unit*/) -> void { throw ErrNotImplInstr(instr); }
 
+//Registers named by the instructions in [words, words + count), as masks over x0-x31 and f0-f31
+struct RegisterUsage
+{
+	uint32_t int_regs{0};
+	uint32_t float_regs{0};
+	uint count() const { return std::popcount(int_regs) + std::popcount(float_regs); }
+};
+RegisterUsage scan_register_usage(const uint32_t* words, size_t count);
+
 }}}

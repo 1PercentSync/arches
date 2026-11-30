@@ -71,7 +71,7 @@ public:
 	{
 		set_param("logging-interval", 10000);
 		set_param("arch-name", "TRaX");
-		set_param("max-rays", 128);
+		set_param("max-rays", 0); //0: the hardware preset's RT core ray capacity
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");
 		set_param("framebuffer-width", 1024);
@@ -82,18 +82,18 @@ public:
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
 		set_param("heap-base", 0); //0: follow ELF; experiments may pin an aligned base.
+		set_param("pt-regs", 0); //0: count them in the kernel binary
 		set_param("stack-size", 0); //0: the hardware preset's bytes of stack per thread
 		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
 
-        set_param("workload", "pt");
-        set_param("rr-width",64); set_param("rr-height",64); set_param("rr-seed",1);
-        set_param("rr-first-stage",0); set_param("rr-stage-count",11);
-        set_param("rr-window-limit",0); set_param("rr-frame-index",0); set_param("rr-reset-output",1); set_param("rr-numeric-probe",0);
-        set_param("rr-sim-tms",0); set_param("rr-sim-tps",0);
-        set_param("rr-weights",std::string()); set_param("rr-features",std::string()); set_param("rr-features-layout",std::string("pixel"));
-        set_param("rr-arena-input",std::string()); set_param("rr-surfaces-input",std::string());
-        set_param("rr-dump-dir",std::string()); set_param("rr-output",std::string());
-
+		set_param("workload", "pt");
+		set_param("rr-width", 64); set_param("rr-height", 64); set_param("rr-seed", 1);
+		set_param("rr-first-stage", 0); set_param("rr-stage-count", 11);
+		set_param("rr-window-limit", 0); set_param("rr-frame-index", 0); set_param("rr-reset-output", 1); set_param("rr-numeric-probe", 0);
+		set_param("rr-sim-tms", 0); set_param("rr-sim-tps", 0);
+		set_param("rr-weights", std::string()); set_param("rr-features", std::string()); set_param("rr-features-layout", std::string("pixel"));
+		set_param("rr-arena-input", std::string()); set_param("rr-surfaces-input", std::string());
+		set_param("rr-dump-dir", std::string()); set_param("rr-output", std::string());
 		//Synthetic denoiser
 		set_param("den-width", 32);
 		set_param("den-height", 32);
@@ -125,6 +125,11 @@ public:
 			parse_param(arg.substr(2, split_pos - 2), arg.substr(split_pos + 1));
 		}
 
+        if(get_int("pt-regs") < 0 || get_int("pt-regs") > 64)
+        {
+            printf("Error: pt-regs must be 0 through 64\n");
+            exit(1);
+        }
         if(get_int("heap-base") < 0)
         {
             printf("Error: heap-base must be nonnegative\n");

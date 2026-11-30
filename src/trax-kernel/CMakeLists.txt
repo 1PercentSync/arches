@@ -6,7 +6,6 @@ set(TRAX_SOURCES
 set(TRAX_HEADERS
   "custom-instr.hpp"
   "denoiser.hpp"
-  "denoiser.hpp"
   "include.hpp"
   "intersect.hpp"
   "stdafx.hpp"
