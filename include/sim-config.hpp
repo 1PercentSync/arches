@@ -102,6 +102,7 @@ public:
 		set_param("serial-frames", 2);
 		set_param("serial-pt-only", 0);
 		set_param("serial-stats", 0);
+		set_param("m1-metrics", 0); //Whole-run counter ledger with explicit exit tail.
 		set_param("m1-snapshot-dir", std::string()); //Optional host-side raw output evidence.
 		set_param("serial-buffers", 1); //Mutable output slots; immutable input/weights remain shared.
 		set_param("parallel-split", "tm");
@@ -164,6 +165,13 @@ public:
         if(serial_buffers == 2 && (workload != "pt" || get_int("serial-stats") != 1))
         {
             printf("Error: serial-buffers=2 requires the serial ELF under workload=pt and serial-stats=1\n");
+            exit(1);
+        }
+        const int m1_metrics = get_int("m1-metrics");
+        if((m1_metrics != 0 && m1_metrics != 1) ||
+           (m1_metrics && workload != "parallel" && !(workload == "pt" && get_int("serial-stats") == 1)))
+        {
+            printf("Error: m1-metrics must be 0 or 1 and requires parallel or serial-stats\n");
             exit(1);
         }
         if(!get_string("m1-snapshot-dir").empty() &&

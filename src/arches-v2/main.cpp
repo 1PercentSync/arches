@@ -7,6 +7,7 @@
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
 #include "rr-e-host.hpp"
+#include "m1-metrics.hpp"
 
 #include <bit>
 #include <filesystem>
@@ -919,7 +920,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 	struct CacheCounts
 	{
-		uint64_t hits{}, half_misses{}, misses{};
+		uint64_t hits{}, half_misses{}, misses{}, uncached{};
 	};
 	struct WorkloadCounters
 	{
@@ -938,12 +939,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		};
 		const auto cache_counts = [](const Units::UnitCache::Log& master, const auto& units)
 		{
-			CacheCounts total{master.hits, master.half_misses, master.misses};
+			CacheCounts total{master.hits, master.half_misses, master.misses, master.uncached_requests};
 			for(const auto* unit : units)
 			{
 				total.hits += unit->log.hits;
 				total.half_misses += unit->log.half_misses;
 				total.misses += unit->log.misses;
+				total.uncached += unit->log.uncached_requests;
 			}
 			return total;
 		};
@@ -957,7 +959,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		const auto write_bytes = now.dram.bytes_written - before.dram.bytes_written;
 		const auto elapsed = now.cycle - before.cycle;
 		const double bytes_to_gbps = elapsed > 0 ? core_clock / (1e9 * elapsed) : 0.0;
-		row << " dram_read_bytes=" << read_bytes << " dram_write_bytes=" << write_bytes
+		row << " dram_loads=" << now.dram.loads - before.dram.loads
+			<< " dram_read_bytes=" << read_bytes << " dram_write_bytes=" << write_bytes
 			<< " dram_read_gbps=" << read_bytes * bytes_to_gbps << " dram_write_gbps=" << write_bytes * bytes_to_gbps;
 		const auto append_cache = [&](const char* prefix, const CacheCounts& current, const CacheCounts& previous)
 		{
@@ -966,13 +969,27 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			const auto misses = current.misses - previous.misses;
 			const auto total = hits + half_misses + misses;
 			row << " " << prefix << "_hits=" << hits << " " << prefix << "_half_misses=" << half_misses
-				<< " " << prefix << "_misses=" << misses << " " << prefix << "_hit_rate=";
+				<< " " << prefix << "_misses=" << misses
+                << " " << prefix << "_uncached=" << current.uncached - previous.uncached
+                << " " << prefix << "_hit_rate=";
 			if(total) row << double(hits) / total;
 			else row << "NA";
 		};
 		append_cache("l1", now.l1, before.l1);
 		append_cache("l2", now.l2, before.l2);
 	};
+
+    const bool metrics_enabled = sim_config.get_int("m1-metrics") != 0;
+    M1Metrics::Ledger metric_ledger;
+    const auto metric_counts = [&](const WorkloadCounters& now) -> M1Metrics::Counts
+    {
+        const auto issue = simulator.parallel_issue_cycles;
+        return {now.cycle, now.rays, now.dram.loads, now.dram.stores,
+            now.dram.bytes_read, now.dram.bytes_written,
+            now.l1.hits, now.l1.half_misses, now.l1.misses, now.l1.uncached,
+            now.l2.hits, now.l2.half_misses, now.l2.misses, now.l2.uncached,
+            issue.pt, issue.denoiser, issue.overlap};
+    };
 
     //Verify which output slot actually receives stores. Counting only total DRAM
     //writes would miss a stale ELF that still writes slot A on every frame.
@@ -1129,6 +1146,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			append_workload_traffic(row, now, previous);
 			std::cout << row.str() << '\n';
 
+            if(metrics_enabled) metric_ledger.record(phase, frame, metric_counts(now));
 			previous = now;
 			++serial_boundaries;
 			return 0; //No modeled time for host-side statistics.
@@ -1183,6 +1201,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			append_workload_traffic(row, now, previous);
 			std::cout << row.str() << '\n';
 
+            if(metrics_enabled) metric_ledger.record("parallel", round, metric_counts(now));
 			previous = now;
 			previous_issue = issue;
 			++parallel_rounds;
@@ -1246,6 +1265,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//	for(uint i = 0; i < num_partitions; ++i)
 	//		l2s[i]->serialize("l2-p" + std::to_string(i) + ".bin");
 
+    const auto final_m1_counts = metrics_enabled ? metric_counts(read_workload_counters()) : M1Metrics::Counts{};
 	cycles_t frame_cycles = simulator.current_cycle;
 	double frame_time = frame_cycles / core_clock;
 	double frame_time_ns = frame_time * 1e9;
@@ -1308,6 +1328,19 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			printf("Barrier wait cycles: %.0f (per barrier, first local arrival to release, averaged over TMs)\n", (double)wait_cycles / barriers);
 		}
 	}
+
+    if(metrics_enabled)
+    {
+        std::ostringstream json;
+        const auto mode = run_parallel ? sim_config.get_string("parallel-split") : "serial";
+        metric_ledger.write_json(json, mode.c_str(), run_parallel, core_clock, final_m1_counts);
+        std::cout << "M1 metrics: " << json.str() << '\n';
+        if(!snapshot_dir.empty())
+        {
+            std::ofstream out(snapshot_dir / "metrics.json");
+            if(!out || !(out << json.str() << '\n')) throw std::runtime_error("Cannot write M1 metrics");
+        }
+    }
 
     bool rr_ok = true;
     if(run_rr) {
