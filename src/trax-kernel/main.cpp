@@ -219,7 +219,7 @@ inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 			const uint32_t num_nss_tms = layout.num_tms - layout.pt_units;
 			const uint32_t tm_lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
 			const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
-			mark_parallel_issue<ParallelIssueRole::Denoiser>();
+			mark_parallel_issue<ParallelIssueRole::Secondary>();
 			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); },
 				tm_rank, num_nss_tms, tm_lane, tm_workers);
 			mark_parallel_issue<ParallelIssueRole::Inactive>();

@@ -67,10 +67,10 @@ void Simulator::execute(uint delta, std::function<void()> interval_logger)
 				//Both unit passes have joined. Count each role at most once this cycle.
 				const auto issued = parallel_issue_mask.exchange(0, std::memory_order_relaxed);
 				const bool pt = issued & static_cast<uint32_t>(ParallelIssueRole::PT);
-				const bool denoiser = issued & static_cast<uint32_t>(ParallelIssueRole::Denoiser);
+				const bool secondary = issued & static_cast<uint32_t>(ParallelIssueRole::Secondary);
 				parallel_issue_cycles.pt += pt;
-				parallel_issue_cycles.denoiser += denoiser;
-				parallel_issue_cycles.overlap += pt && denoiser;
+				parallel_issue_cycles.secondary += secondary;
+				parallel_issue_cycles.overlap += pt && secondary;
 			}
 			current_cycle++;
 			if(delta != 0 && current_cycle % delta == 0)

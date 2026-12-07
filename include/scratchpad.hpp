@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-//M2.7 TM scratchpad: the software-visible contract (docs/m2-scratchpad.md). Every TM has its own scratchpad,
+//M2.7 TM scratchpad: the software-visible contract. Every TM has its own scratchpad,
 //reached through the same address window in every TM: TPs use plain loads and stores, and mma() operands
 //(A, Bt, C, D) may point into it. Threads of one TM synchronise with tm_barrier() (src/trax-kernel/custom-instr.hpp).
 //Kernels address it only as scratch_base() + offset, so the same code runs natively and on the simulator.

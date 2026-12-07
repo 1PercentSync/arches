@@ -32,7 +32,7 @@ public:
 	cycles_t current_cycle{0};
 	struct ParallelIssueCycles
 	{
-		cycles_t pt{}, denoiser{}, overlap{};
+		cycles_t pt{}, secondary{}, overlap{};
 	};
 	bool track_parallel_issue{false};
 	std::atomic_uint parallel_issue_mask{0};

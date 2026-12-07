@@ -10,7 +10,7 @@
 
 namespace Arches { namespace Units {
 
-// TM scratchpad (M2.7b, docs/m2-scratchpad.md): `bytes` of SRAM private to one TM, reached through the window
+// TM scratchpad (M2.7b): `bytes` of SRAM private to one TM, reached through the window
 // [Scratchpad::BASE, Scratchpad::BASE + bytes) that is the same in every TM. Never cached, never sent to DRAM.
 //
 // Ports: one per TP of the TM ([0, num_tps)) and one for the matrix unit (num_tps). Each port keeps its requests

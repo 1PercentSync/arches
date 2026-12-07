@@ -120,7 +120,7 @@ uint32_t inline barrier_group()
 #endif
 }
 
-//M2.7 TM scratchpad (docs/m2-scratchpad.md, include/scratchpad.hpp): this TM's scratchpad, Scratchpad::BYTES
+//M2.7 TM scratchpad (include/scratchpad.hpp): this TM's scratchpad, Scratchpad::BYTES
 //(64 KB) shared by every thread of the TM and private to it. Plain loads and stores, naturally aligned and
 //inside the window; zero at the start, kept across barriers and frames. Use only scratch_base() + offset.
 //On the simulator it is the fixed window Scratchpad::BASE, the same address in every TM; natively each native

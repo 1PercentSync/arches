@@ -124,7 +124,7 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 	}),
 	InstructionInfo(0x6, "tm_barrier", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
 	{
-		//M2.7c TM barrier (docs/m2-scratchpad.md): released once every thread of this TM has issued one; rd gets
+		//M2.7c TM barrier: released once every thread of this TM has issued one; rd gets
 		//this TM's count of completed tm_barriers. Like barrier, the TP issues it only after the thread's
 		//scratchpad stores are acknowledged, so it orders the TM scratchpad between the TM's threads.
 		MemoryRequest req;
@@ -790,7 +790,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			throw std::runtime_error("The matrix unit's L1 port collides with the RT core");
 #endif
 
-	//M2.7 TM scratchpad (docs/m2-scratchpad.md): one per TM, ports [0, num_tps) for its TPs and num_tps for the matrix unit.
+	//M2.7 TM scratchpad: one per TM, ports [0, num_tps) for its TPs and num_tps for the matrix unit.
 	Units::UnitScratchpad::Configuration scratch_config;
 	scratch_config.num_ports = num_tps + 1;
 	if(sim_config.get_int("scratch-bytes") < int(Scratchpad::BYTES) || sim_config.get_int("scratch-bytes") % 32)
@@ -1160,7 +1160,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	{
 		print_header("Parallel NSS Issue");
 		printf("PT issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.pt);
-		printf("NSS issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.denoiser);
+		printf("NSS issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.secondary);
 		printf("Overlap issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.overlap);
 	}
 

@@ -19,7 +19,7 @@
 namespace Arches { namespace Units {
 
 // Matrix unit of one TM: a pool of `engines` engines (M2.4), whose operands may lie in global memory or in the
-// TM scratchpad (M2.7d, docs/m2-scratchpad.md).
+// TM scratchpad (M2.7d).
 //
 // An mma request from a TP is accepted when an engine is idle and checked (MMADesc::check). A bad
 // descriptor is answered with its status after `latency` cycles, touches no memory and leaves the engine

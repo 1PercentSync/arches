@@ -11,7 +11,7 @@ enum class ParallelIssueRole : uint32_t
 {
 	Inactive = 0,
 	PT = 1,
-	Denoiser = 2
+	Secondary = 2
 };
 
 struct ParallelWorker
@@ -55,7 +55,7 @@ struct ParallelLayout
 		return num_tms * tps_per_tm * pt_units;
 	}
 
-	uint32_t denoiser_worker_count() const
+	uint32_t secondary_worker_count() const
 	{
 		return worker_count() - pt_worker_count();
 	}
@@ -69,13 +69,13 @@ struct ParallelLayout
 	{
 		if(worker.is_pt) return {worker.rank, pt_worker_count()};
 
-		//Number windows across denoiser TMs before moving to the next lane within a TM.
-		const uint32_t denoiser_tms = split == ParallelSplit::ByTM ? num_tms - pt_units : num_tms;
-		const uint32_t denoiser_workers = denoiser_worker_count();
-		const uint32_t workers_per_tm = denoiser_workers / denoiser_tms;
+		//Spread work items across secondary-group TMs before moving to the next lane within a TM.
+		const uint32_t secondary_tms = split == ParallelSplit::ByTM ? num_tms - pt_units : num_tms;
+		const uint32_t secondary_workers = secondary_worker_count();
+		const uint32_t workers_per_tm = secondary_workers / secondary_tms;
 		const uint32_t tm = worker.rank / workers_per_tm;
 		const uint32_t lane = worker.rank % workers_per_tm;
-		return {lane * denoiser_tms + tm, denoiser_workers};
+		return {lane * secondary_tms + tm, secondary_workers};
 	}
 
 	ParallelWorker worker(uint32_t tm, uint32_t tp, uint32_t slot) const
