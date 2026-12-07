@@ -1,11 +1,14 @@
-// M2.3c: cycle-level checks of the placeholder matrix unit (src/arches-v2/units/unit-mma.hpp), driven the
-// way a TP drives it: requests written on clock fall, returns read on clock rise.
+// M2 cycle-level checks of the matrix unit (src/arches-v2/units/unit-mma.hpp), driven the way a TP drives it:
+// requests written on clock fall, returns read on clock rise. A small fake memory stands in for the L1: it
+// answers each sector load after a fixed latency and applies stores at once, decrementing stores_in_flight
+// as DRAM does.
 //
 //   m2-mma-unit-test
 //
 // Exit code 0 only when every check passes.
 
 #include "units/unit-mma.hpp"
+#include "mma-ref.hpp"
 
 #include <cstdio>
 #include <deque>
@@ -25,6 +28,46 @@ void check(bool ok, const std::string& what)
 	failures += !ok;
 }
 
+class FakeMemory : public Units::UnitMemoryBase
+{
+public:
+	std::vector<uint8_t> bytes;
+	uint latency;
+	uint64_t loads{0}, stores{0}, store_bytes{0};
+
+private:
+	std::deque<std::pair<uint64_t, MemoryReturn>> _pending;
+	uint64_t _cycle{0};
+
+public:
+	FakeMemory(size_t size, uint latency) : bytes(size, 0), latency(latency) {}
+	void clock_rise() override {}
+	void clock_fall() override { ++_cycle; }
+	bool request_port_write_valid(uint) override { return true; }
+	void write_request(const MemoryRequest& r) override
+	{
+		_assert(r.paddr + r.size <= bytes.size());
+		if(r.type == MemoryRequest::Type::LOAD)
+		{
+			_assert(r.size == 32 && r.paddr % 32 == 0);
+			_pending.push_back({_cycle + latency, MemoryReturn(r, bytes.data() + r.paddr)});
+			++loads;
+		}
+		else
+		{
+			_assert(r.type == MemoryRequest::Type::STORE && r.flags.omit_cache == 0b1111);
+			_assert(r.paddr / 32 == (r.paddr + r.size - 1) / 32); // never crosses a sector
+			std::memcpy(bytes.data() + r.paddr, r.data, r.size);
+			simulator->stores_in_flight--;
+			++stores;
+			store_bytes += r.size;
+		}
+	}
+	bool return_port_read_valid(uint) override { return !_pending.empty() && _pending.front().first <= _cycle; }
+	const MemoryReturn& peek_return(uint) override { return _pending.front().second; }
+	const MemoryReturn read_return(uint) override { MemoryReturn r = _pending.front().second; _pending.pop_front(); return r; }
+};
+
 MemoryRequest make_request(const MMADesc::Fields& f, uint16_t port, uint32_t rd, uint32_t thread)
 {
 	// Same packing as the mma request generator in main.cpp and the TP's issue path.
@@ -43,124 +86,247 @@ struct Returned
 	uint64_t cycle;
 	uint port;
 	uint32_t thread, rd, status, size;
-	MemoryRequest::Type type;
 };
 
-// Runs the unit until every queued request has come back. pending[p] is the queue of requests for port p.
-std::vector<Returned> run(UnitMMA& unit, std::vector<std::deque<MemoryRequest>> pending, uint64_t& first_issue, uint64_t max_cycles = 100000)
+struct Rig
 {
-	std::vector<Returned> out;
-	size_t expected = 0;
-	for(auto& q : pending) expected += q.size();
-	first_issue = ~0ull;
-	for(uint64_t cycle = 0; cycle < max_cycles && out.size() < expected; ++cycle)
-	{
-		unit.clock_rise();
-		for(uint p = 0; p < pending.size(); ++p)
-			if(unit.return_port_read_valid(p))
-			{
-				MemoryReturn ret = unit.read_return(p);
-				BitStack58 dst = ret.dst;
-				const uint32_t thread = uint32_t(dst.pop(4));
-				const ISA::RISCV::DstReg reg(uint16_t(dst.pop(9)));
-				out.push_back({cycle, p, thread, uint32_t(reg.index), ret.data_u32, ret.size, ret.type});
-			}
-		for(uint p = 0; p < pending.size(); ++p)
-			if(!pending[p].empty() && unit.request_port_write_valid(p))
-			{
-				unit.write_request(pending[p].front());
-				pending[p].pop_front();
-				if(first_issue == ~0ull) first_issue = cycle;
-			}
-		unit.clock_fall();
-	}
-	return out;
-}
+	Simulator sim;
+	FakeMemory mem;
+	UnitMMA unit;
 
-UnitMMA::Configuration config(uint clients, uint latency)
-{
-	UnitMMA::Configuration c;
-	c.num_clients = clients;
-	c.latency = latency;
-	c.max_m = c.max_n = c.max_k = 64;
-	return c;
-}
+	static UnitMMA::Configuration config(uint clients, uint latency, uint macs, FakeMemory* mem)
+	{
+		UnitMMA::Configuration c;
+		c.num_clients = clients;
+		c.latency = latency;
+		c.macs_per_cycle = macs;
+		c.max_m = c.max_n = c.max_k = 64;
+		c.cache = mem;
+		c.cache_port = 0;
+		return c;
+	}
+
+	Rig(uint clients, uint latency, uint macs, uint mem_latency = 5, size_t mem_bytes = 1 << 20)
+		: mem(mem_bytes, mem_latency), unit(config(clients, latency, macs, &mem))
+	{
+		mem.simulator = &sim;
+		unit.simulator = &sim;
+	}
+
+	// Runs until every queued request has been answered. pending[p] is the queue of requests for port p.
+	std::vector<Returned> run(std::vector<std::deque<MemoryRequest>> pending, std::vector<uint64_t>* issued = nullptr, uint64_t max_cycles = 2000000)
+	{
+		std::vector<Returned> out;
+		size_t expected = 0;
+		for(auto& q : pending) expected += q.size();
+		for(uint64_t cycle = 0; cycle < max_cycles && out.size() < expected; ++cycle)
+		{
+			mem.clock_rise();
+			unit.clock_rise();
+			for(uint p = 0; p < pending.size(); ++p)
+				if(unit.return_port_read_valid(p))
+				{
+					MemoryReturn ret = unit.read_return(p);
+					BitStack58 dst = ret.dst;
+					const uint32_t thread = uint32_t(dst.pop(4));
+					const ISA::RISCV::DstReg reg(uint16_t(dst.pop(9)));
+					out.push_back({cycle, p, thread, uint32_t(reg.index), ret.data_u32, ret.size});
+				}
+			for(uint p = 0; p < pending.size(); ++p)
+				if(!pending[p].empty() && unit.request_port_write_valid(p))
+				{
+					unit.write_request(pending[p].front());
+					pending[p].pop_front();
+					if(issued) issued->push_back(cycle);
+				}
+			unit.clock_fall();
+			mem.clock_fall();
+		}
+		return out;
+	}
+};
 
 const MMADesc::Fields VALID{0x1000, 0x1100, 0x1200, 0x1300, 3, 3, 2, 2, 2, 2, 3};
+MMADesc::Fields with_k0() { MMADesc::Fields f = VALID; f.k = 0; return f; }
+
+struct Rng
+{
+	uint64_t state;
+	uint64_t next()
+	{
+		uint64_t z = (state += 0x9e3779b97f4a7c15ull);
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+		z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+		return z ^ (z >> 31);
+	}
+	uint32_t below(uint32_t n) { return uint32_t(next() % n); }
+};
 
 }
 
 int main()
 {
-	// 1. One valid request: status, size, port and destination come back intact; latency is linear in the parameter.
+	// 1. Error answers: no memory traffic, issue-to-return = latency + a constant network overhead.
 	std::vector<uint64_t> latencies;
 	for(uint L : {1u, 5u, 40u})
 	{
-		UnitMMA unit(config(4, L));
+		Rig rig(4, L, 64);
 		std::vector<std::deque<MemoryRequest>> q(4);
-		q[2].push_back(make_request(VALID, 2, 17, 3));
-		uint64_t issued = 0;
-		const auto r = run(unit, q, issued);
+		q[2].push_back(make_request(with_k0(), 2, 17, 3));
+		std::vector<uint64_t> issued;
+		const auto r = rig.run(q, &issued);
 		const bool one = r.size() == 1;
-		check(one && r[0].status == 0 && r[0].size == 4 && r[0].type == MemoryRequest::Type::MMA,
-			"latency " + std::to_string(L) + ": one return, status 0, size 4, type MMA");
-		check(one && r[0].port == 2 && r[0].thread == 3 && r[0].rd == 17, "latency " + std::to_string(L) + ": back to port 2, thread 3, x17");
-		latencies.push_back(one ? r[0].cycle - issued : 0);
-		check(unit.log.requests == 1 && unit.log.statuses[0] == 1, "latency " + std::to_string(L) + ": log counts the request");
+		check(one && r[0].status == 1 && r[0].size == 4 && r[0].port == 2 && r[0].thread == 3 && r[0].rd == 17,
+			"latency " + std::to_string(L) + ": bad shape answered with status 1, size 4, to port 2 / thread 3 / x17");
+		check(rig.mem.loads == 0 && rig.mem.stores == 0, "latency " + std::to_string(L) + ": an error touches no memory");
+		latencies.push_back(one ? r[0].cycle - issued[0] : 0);
 	}
 	const uint64_t overhead = latencies[0] - 1;
 	check(latencies[1] == 5 + overhead && latencies[2] == 40 + overhead,
-		"issue-to-return cycles = latency + " + std::to_string(overhead) + " (measured " + std::to_string(latencies[0]) + ", " + std::to_string(latencies[1]) + ", " + std::to_string(latencies[2]) + ")");
+		"error answer = latency + " + std::to_string(overhead) + " (measured " + std::to_string(latencies[0]) + ", " + std::to_string(latencies[1]) + ", " + std::to_string(latencies[2]) + ")");
 
-	// 2. Every unit-side status.
+	// 2. Every unit-side status (the valid ones read zeros from the fake memory).
 	{
 		struct Case { const char* name; MMADesc::Fields f; MMADesc::Status want; };
 		std::vector<Case> cases;
 		cases.push_back({"valid", VALID, MMADesc::Status::Ok});
-		MMADesc::Fields f = VALID; f.k = 0; cases.push_back({"k = 0", f, MMADesc::Status::BadShape});
-		f = VALID; f.lda = 2; cases.push_back({"lda < k", f, MMADesc::Status::BadStride});
+		cases.push_back({"k = 0", with_k0(), MMADesc::Status::BadShape});
+		MMADesc::Fields f = VALID; f.lda = 2; cases.push_back({"lda < k", f, MMADesc::Status::BadStride});
 		f = VALID; f.d = f.a; cases.push_back({"D overlaps A", f, MMADesc::Status::BadAlias});
 		f = VALID; f.m = 65; cases.push_back({"m = 65 > 64", f, MMADesc::Status::TooLarge});
 		f = VALID; f.bt = 0x100001100ull; cases.push_back({"Bt above 4 GB", f, MMADesc::Status::BadAddress});
 		f = VALID; f.a = ~0ull - 4095; cases.push_back({"A in the stack region", f, MMADesc::Status::BadAddress});
 		f = VALID; f.d = 0xfffffff8u; cases.push_back({"D ends beyond 4 GB", f, MMADesc::Status::BadAddress});
+		f = VALID; f.c = 0x1202; cases.push_back({"C not 4-byte aligned", f, MMADesc::Status::BadAddress});
+		f = VALID; f.bt = 0x1101; cases.push_back({"Bt not 2-byte aligned", f, MMADesc::Status::BadAddress});
 		f = VALID; f.d = f.c; cases.push_back({"D == C, same ld", f, MMADesc::Status::Ok});
 		f = VALID; f.d = f.c; f.ldd = 3; cases.push_back({"D == C, different ld", f, MMADesc::Status::BadAlias});
 		f = VALID; f.d = f.c + 16; cases.push_back({"D right after C", f, MMADesc::Status::Ok});
 
-		UnitMMA unit(config(1, 3));
+		Rig rig(1, 3, 64);
 		std::vector<std::deque<MemoryRequest>> q(1);
 		for(uint i = 0; i < cases.size(); ++i) q[0].push_back(make_request(cases[i].f, 0, 5, i));
-		uint64_t issued = 0;
-		const auto r = run(unit, q, issued);
-		check(r.size() == cases.size(), "status cases: all returned");
+		const auto r = rig.run(q);
+		check(r.size() == cases.size(), "status cases: all answered");
 		for(uint i = 0; i < r.size() && i < cases.size(); ++i)
 			check(r[i].thread == i && r[i].status == uint32_t(cases[i].want),
 				std::string("status case '") + cases[i].name + "': want " + std::to_string(uint32_t(cases[i].want)) + " got " + std::to_string(r[i].status));
 	}
 
-	// 3. Throughput and fairness: four TPs, 25 back-to-back requests each.
+	// 3. Error answers still flow at one per cycle from four TPs.
 	{
-		UnitMMA unit(config(4, 7));
+		Rig rig(4, 7, 64);
 		std::vector<std::deque<MemoryRequest>> q(4);
 		for(uint p = 0; p < 4; ++p)
-			for(uint i = 0; i < 25; ++i) q[p].push_back(make_request(VALID, uint16_t(p), 1 + i % 31, p));
-		uint64_t issued = 0;
-		const auto r = run(unit, q, issued);
-		bool ports_ok = r.size() == 100;
+			for(uint i = 0; i < 25; ++i) q[p].push_back(make_request(with_k0(), uint16_t(p), 1 + i % 31, p));
+		const auto r = rig.run(q);
 		uint per_port[4] = {};
-		for(const auto& x : r)
+		bool ok = r.size() == 100;
+		for(const auto& x : r) { ok = ok && x.thread == x.port && x.status == 1; ++per_port[x.port]; }
+		for(uint p = 0; p < 4; ++p) ok = ok && per_port[p] == 25;
+		check(ok, "100 error requests from 4 ports: each port gets back exactly its 25");
+		check(r.size() == 100 && r.back().cycle - r.front().cycle == 99, "error answers on 100 consecutive cycles");
+	}
+
+	// 4. Data: random descriptors computed by the unit through the fake memory, compared bit for bit with
+	//    MMARef run on a copy of the same memory. Narrow-range FP16 makes the rounding order matter.
+	{
+		Rng rng{0x4d324234ull};
+		uint32_t mismatched = 0, cases = 0, in_place = 0, traffic_bad = 0, log_bad = 0;
+		for(int t = 0; t < 120; ++t)
 		{
-			ports_ok = ports_ok && x.thread == x.port && x.status == 0;
-			++per_port[x.port];
+			Rig rig(1, 2 + rng.below(20), 1 + rng.below(128), 1 + rng.below(30), 1 << 18);
+			MMADesc::Fields f{};
+			f.m = 1 + rng.below(17); f.n = 1 + rng.below(17); f.k = 1 + rng.below(40);
+			f.lda = f.k + rng.below(5); f.ldb = f.k + rng.below(5); f.ldc = f.n + rng.below(5); f.ldd = f.n + rng.below(5);
+			f.a = 0x1000 + 2 * rng.below(64); f.bt = 0x8000 + 2 * rng.below(64);
+			f.c = 0x10000 + 4 * rng.below(64); f.d = 0x20000 + 4 * rng.below(64);
+			if(rng.below(4) == 0) { f.d = f.c; f.ldd = f.ldc; ++in_place; }
+			for(auto& b : rig.mem.bytes) b = uint8_t(rng.next());           // garbage everywhere, padding included
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t q = 0; q < f.k; ++q)
+				{
+					const uint16_t h = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					std::memcpy(&rig.mem.bytes[f.a + (uint64_t(i) * f.lda + q) * 2], &h, 2);
+				}
+			for(uint32_t j = 0; j < f.n; ++j)
+				for(uint32_t q = 0; q < f.k; ++q)
+				{
+					const uint16_t h = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					std::memcpy(&rig.mem.bytes[f.bt + (uint64_t(j) * f.ldb + q) * 2], &h, 2);
+				}
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t j = 0; j < f.n; ++j)
+				{
+					const float c = MMARef::fp16_to_fp32(uint16_t((rng.below(2) << 15) | ((14 + rng.below(4)) << 10) | rng.below(1024)));
+					std::memcpy(&rig.mem.bytes[f.c + (uint64_t(i) * f.ldc + j) * 4], &c, 4);
+				}
+
+			std::vector<uint8_t> expect = rig.mem.bytes;
+			const MMARef::Shape s{f.m, f.n, f.k, f.lda, f.ldb, f.ldc, f.ldd};
+			const MMARef::Status st = MMARef::mma(s, reinterpret_cast<const uint16_t*>(expect.data() + f.a), reinterpret_cast<const uint16_t*>(expect.data() + f.bt),
+				reinterpret_cast<const float*>(expect.data() + f.c), reinterpret_cast<float*>(expect.data() + f.d));
+			if(st != MMARef::Status::Ok) ++mismatched;
+
+			std::vector<std::deque<MemoryRequest>> q(1);
+			q[0].push_back(make_request(f, 0, 9, 1));
+			const auto r = rig.run(q);
+			++cases;
+			if(r.size() != 1 || r[0].status != 0 || rig.mem.bytes != expect) ++mismatched;
+			// Traffic: every distinct sector of A, Bt, C loaded once; D written in pieces that never cross a sector.
+			uint64_t sectors = 0;
+			{
+				std::vector<uint64_t> list;
+				auto rows = [&](uint64_t base, uint32_t n_rows, uint32_t ld, uint32_t row_bytes, uint32_t eb) {
+					for(uint32_t x = 0; x < n_rows; ++x)
+						for(uint64_t a = (base + uint64_t(x) * ld * eb) & ~31ull; a < base + uint64_t(x) * ld * eb + row_bytes; a += 32) list.push_back(a);
+				};
+				rows(f.a, f.m, f.lda, f.k * 2, 2); rows(f.bt, f.n, f.ldb, f.k * 2, 2); rows(f.c, f.m, f.ldc, f.n * 4, 4);
+				std::sort(list.begin(), list.end());
+				sectors = std::unique(list.begin(), list.end()) - list.begin();
+			}
+			if(rig.mem.loads != sectors || rig.mem.store_bytes != uint64_t(f.m) * f.n * 4 || rig.sim.stores_in_flight != 0) ++traffic_bad;
+			log_bad += rig.unit.log.store_bytes != uint64_t(f.m) * f.n * 4 || rig.unit.log.macs != uint64_t(f.m) * f.n * f.k;
 		}
-		for(uint p = 0; p < 4; ++p) ports_ok = ports_ok && per_port[p] == 25;
-		check(ports_ok, "100 requests from 4 ports: each port gets back exactly its 25");
-		bool one_per_cycle = true;
-		for(size_t i = 1; i < r.size(); ++i) one_per_cycle = one_per_cycle && r[i].cycle > r[i - 1].cycle;
-		check(one_per_cycle && r.size() == 100 && r.back().cycle - r.front().cycle >= 99, "at most one return per cycle (accepts one request per cycle)");
-		check(r.size() == 100 && r.back().cycle - r.front().cycle == 99, "fully pipelined: 100 returns on 100 consecutive cycles (" + std::to_string(r.empty() ? 0 : r.back().cycle - r.front().cycle) + ")");
-		check(unit.log.requests == 100, "log counts 100 requests");
+		check(mismatched == 0, std::to_string(cases) + " random descriptors: status 0, D and every other byte (padding, garbage) equal MMARef run on the same memory (" + std::to_string(in_place) + " in place)");
+		check(traffic_bad == 0, "each distinct A/Bt/C sector loaded exactly once, D written as m*n*4 bytes, stores_in_flight back to 0");
+		check(log_bad == 0, "unit log counts the D bytes and m*n*k multiply-adds");
+	}
+
+	// 5. Timing of one valid instruction: compute = ceil(m*n*k / macs) + latency; fetch issues one sector
+	//    per cycle, then waits the memory latency; store issues one piece per cycle.
+	{
+		MMADesc::Fields f{0x1000, 0x4000, 0x8000, 0xc000, 16, 16, 16, 16, 16, 16, 16}; // 16x16x16, rows of 32 / 64 bytes
+		bool ok = true;
+		std::string seen;
+		for(uint macs : {1u, 7u, 64u, 4096u})
+		{
+			Rig rig(1, 10, macs, 20);
+			std::vector<std::deque<MemoryRequest>> q(1);
+			q[0].push_back(make_request(f, 0, 1, 0));
+			rig.run(q);
+			const uint64_t want = (4096 + macs - 1) / macs + 10;
+			ok = ok && rig.unit.log.compute_cycles == want;
+			seen += " " + std::to_string(rig.unit.log.compute_cycles);
+			// 16 A rows x 1 sector + 16 Bt rows x 1 + 16 C rows x 2 = 64 sectors; D 16 rows x 2 pieces = 32 stores
+			ok = ok && rig.mem.loads == 64 && rig.mem.stores == 32 && rig.unit.log.store_cycles == 32;
+			// loads leave on 64 consecutive cycles; the last one is back memory-latency cycles after it left
+			ok = ok && rig.unit.log.fetch_cycles == 63 + 20;
+		}
+		check(ok, "16x16x16: compute cycles = ceil(4096/macs) + 10 for macs 1/7/64/4096 (" + seen + " ), 64 loads, 32 stores in 32 cycles, fetch = 63 + memory latency");
+	}
+
+	// 6. One engine: two valid requests from two TPs run one after the other.
+	{
+		Rig rig(2, 4, 16);
+		std::vector<std::deque<MemoryRequest>> q(2);
+		MMADesc::Fields f1{0x1000, 0x4000, 0x8000, 0xc000, 8, 8, 8, 8, 8, 8, 8};
+		MMADesc::Fields f2{0x11000, 0x14000, 0x18000, 0x1c000, 8, 8, 8, 8, 8, 8, 8};
+		q[0].push_back(make_request(f1, 0, 1, 0));
+		q[1].push_back(make_request(f2, 1, 1, 1));
+		const auto r = rig.run(q);
+		const uint64_t one = rig.unit.log.fetch_cycles / 2 + rig.unit.log.compute_cycles / 2 + rig.unit.log.store_cycles / 2;
+		check(r.size() == 2 && r[1].cycle - r[0].cycle >= one, "single engine: the second instruction finishes at least one instruction time after the first");
 	}
 
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");

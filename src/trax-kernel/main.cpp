@@ -307,6 +307,71 @@ inline static void mma_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_MMA_DATA
+//Built by `make riscv/mma-data-test` (M2.4b). Each work item fills its own A, Bt and C from a fixed integer
+//hash and puts a sentinel in the padding of C and D. After a barrier, so every input store has reached memory,
+//it multiplies them on the matrix unit and stores the status in pixel `item`. Every third item works in place
+//(D == C). Inputs are only ever stored by TPs, so no cache holds an old copy when the unit loads them (the
+//M2.4b completion semantics need that). scripts/m2/check-mma-data.py regenerates the inputs, computes D by
+//contract v1 and compares bit for bit with the memory the simulator leaves behind.
+struct MmaDataShape { uint32_t m, n, k, pad; };
+constexpr MmaDataShape MMA_DATA_SHAPES[8] = {{1, 1, 1, 0}, {2, 3, 5, 1}, {4, 4, 4, 0}, {8, 8, 8, 3},
+	{5, 7, 13, 2}, {16, 16, 16, 0}, {3, 16, 33, 1}, {16, 2, 64, 4}};
+constexpr uint32_t MMA_DATA_FIRST = 256, MMA_DATA_REGION = 8192;         //bytes; statuses live in pixels [0, 64)
+constexpr uint32_t MMA_DATA_BT = 2560, MMA_DATA_C = 5120, MMA_DATA_D = 6656; //offsets inside an item's region
+constexpr uint32_t MMA_DATA_SENTINEL = 0x7fc0dead;
+
+inline static uint32_t mma_data_hash(uint32_t x)
+{
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+//FP16 with exponent field 13..16 (magnitudes in [0.25, 4)), so rounding order matters for the sums.
+inline static uint16_t mma_data_half(uint32_t h) { return uint16_t(((h & 1) << 15) | ((13 + ((h >> 1) & 3)) << 10) | ((h >> 3) & 1023)); }
+inline static float mma_data_c(uint32_t h) { return float(int(h % 2001) - 1000) / 64.0f; }
+
+inline static void mma_data_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_DATA_FIRST) / MMA_DATA_REGION;
+	if(items > 64) items = 64;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		const MmaDataShape s = MMA_DATA_SHAPES[i % 8];
+		const uint32_t lda = s.k + s.pad, ldc = s.n + s.pad;
+		uint8_t* base = fb + MMA_DATA_FIRST + i * MMA_DATA_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_DATA_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
+		uint32_t* d = reinterpret_cast<uint32_t*>(base + MMA_DATA_D);
+		for(uint32_t r = 0; r < s.m; ++r)
+			for(uint32_t q = 0; q < s.k; ++q) a[r * lda + q] = mma_data_half(mma_data_hash((i << 20) | (r << 9) | q));
+		for(uint32_t r = 0; r < s.n; ++r)
+			for(uint32_t q = 0; q < s.k; ++q) bt[r * lda + q] = mma_data_half(mma_data_hash((i << 20) | (1u << 18) | (r << 9) | q));
+		for(uint32_t r = 0; r < s.m; ++r)
+			for(uint32_t q = 0; q < ldc; ++q)
+			{
+				if(q < s.n) c[r * ldc + q] = mma_data_c(mma_data_hash((i << 20) | (2u << 18) | (r << 9) | q));
+				else reinterpret_cast<uint32_t*>(c)[r * ldc + q] = MMA_DATA_SENTINEL;
+				if(i % 3) d[r * ldc + q] = MMA_DATA_SENTINEL;
+			}
+	}
+	barrier();
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		const MmaDataShape s = MMA_DATA_SHAPES[i % 8];
+		const uint32_t lda = s.k + s.pad, ldc = s.n + s.pad;
+		uint8_t* base = fb + MMA_DATA_FIRST + i * MMA_DATA_REGION;
+		const uint16_t* a = reinterpret_cast<const uint16_t*>(base);
+		const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + MMA_DATA_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
+		float* d = i % 3 ? reinterpret_cast<float*>(base + MMA_DATA_D) : c;
+		args.framebuffer[i] = mma_wait(mma(a, bt, c, d, s.m, s.n, s.k, lda, lda, ldc, ldc));
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -367,6 +432,8 @@ int main()
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA
 	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_DATA
+	mma_data_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL
@@ -568,6 +635,8 @@ int main(int argc, char* argv[])
 	auto entry = barrier_test;
 #elif TRAX_KERNEL_TEST_DEN_ARGS
 	auto entry = den_args_test;
+#elif TRAX_KERNEL_TEST_MMA_DATA
+	auto entry = mma_data_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

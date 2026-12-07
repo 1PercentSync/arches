@@ -128,11 +128,13 @@ inline Fields from_payload(const uint8_t payload[PAYLOAD_BYTES], uint8_t& flags)
 }
 
 // Matrix-unit side: the status a unit answers for a descriptor, in this order of precedence:
-// address flag, zero dimension, stride, maximum tile, data beyond 4 GB, illegal overlap of D.
+// address flag or misaligned element, zero dimension, stride, maximum tile, data beyond 4 GB, illegal overlap of D.
+// Elements must be aligned to their size (contract v1), so one element never straddles two 32-byte sectors.
 // Without the flag and within the maximum tile it agrees with MMARef::validate (checked on the host).
 inline Status check(const Fields& f, uint8_t flags, uint32_t max_m, uint32_t max_n, uint32_t max_k)
 {
 	if(flags & FLAG_ADDRESS_RANGE) return Status::BadAddress;
+	if(f.a % 2 || f.bt % 2 || f.c % 4 || f.d % 4) return Status::BadAddress;
 	if(!f.m || !f.n || !f.k) return Status::BadShape;
 	if(f.lda < f.k || f.ldb < f.k || f.ldc < f.n || f.ldd < f.n) return Status::BadStride;
 	if(f.m > max_m || f.n > max_n || f.k > max_k) return Status::TooLarge;

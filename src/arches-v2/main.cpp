@@ -830,6 +830,18 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	mma_config.max_m = sim_config.get_int("mma-max-m");
 	mma_config.max_n = sim_config.get_int("mma-max-n");
 	mma_config.max_k = sim_config.get_int("mma-max-k");
+	if(sim_config.get_int("mma-macs-per-cycle") < 1) throw std::invalid_argument("mma-macs-per-cycle must be at least 1");
+	mma_config.macs_per_cycle = sim_config.get_int("mma-macs-per-cycle");
+	//The matrix unit reads and writes through the last L1 port. TPs use ports [0, num_tps), the texture unit
+	//num_tps + 1 and the RT core num_tps + i * (num_tps / banks); make sure it collides with none of them.
+	mma_config.cache_port = l1d_config.num_ports - 1;
+	if(mma_config.cache_port < num_tps || mma_config.cache_port == num_tps + 1)
+		throw std::runtime_error("No free L1 port for the matrix unit");
+#if TRAX_USE_RT_CORE
+	for(uint i = 0; i < rtc_config.num_cache_ports; ++i)
+		if(mma_config.cache_port == num_tps + i * (num_tps / l1d_config.num_banks))
+			throw std::runtime_error("The matrix unit's L1 port collides with the RT core");
+#endif
 
 	for(uint tm_index = 0; tm_index < num_tms; ++tm_index)
 	{
@@ -893,8 +905,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		mem_list.push_back(tus.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
-		//M2 matrix unit, M2.3c placeholder: checks mma descriptors and returns a status after a fixed
-		//latency. It has no cache port and moves no data, so kernels without mma see no timing change.
+		//M2 matrix unit (memory to memory): reads A, Bt, C and writes D through its own L1 port. It issues
+		//nothing while no mma is in flight, so kernels without mma should see no timing change.
+		mma_config.cache = l1ds.back();
 		mmas.push_back(_new Units::UnitMMA(mma_config));
 		simulator.register_unit(mmas.back());
 		mem_list.push_back(mmas.back());
@@ -1406,6 +1419,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			printf("MMA statuses: ok %llu, bad-shape %llu, bad-stride %llu, bad-alias %llu, too-large %llu, bad-address %llu\n",
 				(unsigned long long)mma_log.statuses[0], (unsigned long long)mma_log.statuses[1], (unsigned long long)mma_log.statuses[2],
 				(unsigned long long)mma_log.statuses[3], (unsigned long long)mma_log.statuses[4], (unsigned long long)mma_log.statuses[5]);
+			printf("MMA traffic: sector loads %llu, stores %llu (%llu bytes), multiply-adds %llu\n",
+				(unsigned long long)mma_log.sector_loads, (unsigned long long)mma_log.sector_stores, (unsigned long long)mma_log.store_bytes, (unsigned long long)mma_log.macs);
+			printf("MMA engine cycles (summed over TMs): fetch %llu, compute %llu, store %llu\n",
+				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles);
 		}
 	}
 
