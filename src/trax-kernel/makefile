@@ -9,7 +9,7 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 HEADERS := $(wildcard *.hpp) $(wildcard ../../include/*.hpp) $(wildcard ../../include/rtm/*.hpp)
-KERNELS := kernel thrdid-test barrier-test denoiser den-args-test stack-test rr-e-core serial parallel-role-test parallel-work-test parallel mma-test mma-data-test mma-order-test mma-dep-test mma-sync-test mma-fence-test denoiser-mma serial-mma parallel-mma
+KERNELS := kernel thrdid-test barrier-test denoiser den-args-test stack-test rr-e-core serial parallel-role-test parallel-work-test parallel mma-test mma-data-test mma-order-test mma-dep-test mma-sync-test mma-fence-test denoiser-mma serial-mma parallel-mma nss serial-nss parallel-nss
 DUMPS := kernel.dump denoiser.dump
 STACK_TEST_BYTES ?= 49152
 .PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS) $(DUMPS))
@@ -43,6 +43,12 @@ $(RISCV_OUTPUT_DIR)/serial-mma: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL=1 -DTRAX_DEN_MMA=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/parallel-mma: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL=1 -DTRAX_DEN_MMA=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_NSS=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/serial-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL_NSS=1 -I ../../include main.cpp -o "$@"
+$(RISCV_OUTPUT_DIR)/parallel-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
+	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL_NSS=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/den-args-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_DEN_ARGS=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/stack-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)

@@ -4,6 +4,7 @@
 #include "intersect.hpp"
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
+#include "nss.hpp"
 #ifdef TRAX_ENABLE_RR_E
 #include "rr-e.hpp"
 #endif
@@ -11,6 +12,7 @@
 #ifndef __riscv
 #include "sim-config.hpp"
 #include "rr-e-host.hpp"
+#include "nss-v1-host.hpp"
 #endif
 
 inline static uint32_t encode_pixel(rtm::vec3 in)
@@ -59,13 +61,15 @@ inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer
 	constexpr uint TILE_Y = 8;
 	constexpr uint TILE_SIZE = TILE_X * TILE_Y;
 
+	const uint32_t tiles_x = (args.framebuffer_width + TILE_X - 1u) / TILE_X;
 	uint tile_id = index / TILE_SIZE;
 	//tile_id = rtm::RNG::fast_hash(tile_id) % (args.framebuffer_size / TILE_SIZE);
-	uint32_t tile_x = tile_id % (args.framebuffer_width / TILE_X);
-	uint32_t tile_y = tile_id / (args.framebuffer_width / TILE_X);
+	uint32_t tile_x = tile_id % tiles_x;
+	uint32_t tile_y = tile_id / tiles_x;
 	uint thread_id = index % TILE_SIZE;
 	uint32_t x = tile_x * TILE_X + thread_id % TILE_X;
 	uint32_t y = tile_y * TILE_Y + thread_id / TILE_X;
+	if(x >= args.framebuffer_width || y >= args.framebuffer_height) return;
 	uint fb_index = y * args.framebuffer_width + x;
 
 	rtm::RNG rng(fb_index);
@@ -133,9 +137,15 @@ inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer
 #endif
 }
 
+inline static uint32_t pt_work_count(const TRaXKernelArgs& args)
+{
+	return ((args.framebuffer_width + 3u) / 4u) * ((args.framebuffer_height + 7u) / 8u) * 32u;
+}
+
 inline static void pt_pass(const TRaXKernelArgs& args, uint32_t* framebuffer)
 {
-    for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	const uint32_t total = pt_work_count(args);
+    for(uint index = fchthrd(); index < total; index = fchthrd())
         trace_pixel(args, framebuffer, index);
 }
 
@@ -577,13 +587,49 @@ inline static void mma_fence_test(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_PARALLEL
+#if TRAX_KERNEL_PARALLEL || TRAX_KERNEL_PARALLEL_NSS
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
 {
 	//Custom-0, funct3 7. The marker itself is excluded from the issue counters.
 	asm volatile(".insn i 0x0b, 7, x0, x0, %0" : : "i"(static_cast<uint32_t>(role)) : "memory");
 }
+#endif
+
+#if TRAX_KERNEL_PARALLEL_NSS
+inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
+{
+	const uint32_t frames = args.parallel_frames;
+	if(frames == 0) return;
+	const auto& layout = args.parallel_layout;
+	const uint32_t id = thrdid();
+	const auto worker = layout.worker(tm_index(id), tp_index(id), thread_index(id));
+	const auto work = layout.work(worker);
+	const uint32_t pt_items = pt_work_count(args);
+
+	//Ping-pong: round 0 PT(0), rounds 1..frames-1 overlap PT(r) with NSS(r-1), last round NSS(frames-1).
+	for(uint32_t round = 0; round <= frames; ++round)
+	{
+		if(worker.is_pt && round < frames && work.first < pt_items)
+		{
+			uint32_t* framebuffer = m1_framebuffer(args, round, 2);
+			mark_parallel_issue<ParallelIssueRole::PT>();
+			for(uint32_t pixel = work.first; pixel < pt_items; pixel += work.stride)
+				trace_pixel(args, framebuffer, pixel);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
+		}
+		if(!worker.is_pt && round > 0)
+		{
+			mark_parallel_issue<ParallelIssueRole::Denoiser>();
+			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); });
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
+		}
+		barrier();
+	}
+}
+#endif
+
+#if TRAX_KERNEL_PARALLEL
 
 inline static void parallel_kernel(const TRaXKernelArgs& args)
 {
@@ -647,6 +693,22 @@ int main()
 	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_PARALLEL_NSS
+	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_SERIAL_NSS
+	{
+		const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
+		const uint32_t frames = args.serial_frames;
+		for(uint32_t frame = 0; frame < frames; ++frame)
+		{
+			pt_pass(args, m1_framebuffer(args, frame, 2));
+			barrier();
+			NssV1::nss_run_frame_serial(args, frame & 1u);
+			barrier();
+		}
+	}
+#elif TRAX_KERNEL_NSS
+	NssV1::nss_run_frame_serial(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS, 0u);
 #elif TRAX_KERNEL_PARALLEL
 	parallel_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL
@@ -681,10 +743,66 @@ int main(int argc, char* argv[])
 	sim_config.parse(argc, argv);
 
 	const auto workload = sim_config.get_string("workload");
-	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel")
+	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel" || workload == "parallel-nss")
 	{
 		fprintf(stderr, "Error: parallel workloads require the simulated hardware thread IDs\n");
 		return 1;
+	}
+
+	if(workload == "nss")
+	{
+		try
+		{
+			const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
+			uint thread_count = max(std::thread::hardware_concurrency() - 2u, 1u);
+			set_native_barrier_threads(thread_count);
+			std::vector<std::vector<uint8_t>> owned;
+			auto upload = [&](const void* src, size_t bytes, size_t) -> void* {
+				owned.emplace_back(bytes);
+				if(bytes) std::memcpy(owned.back().data(), src, bytes);
+				return owned.back().data();
+			};
+			auto alloc_zero = [&](size_t bytes, size_t) -> void* {
+				owned.emplace_back(bytes, 0);
+				return owned.back().data();
+			};
+			TRaXKernelArgs args{};
+			NssV1Host::build_args(args.nss, assets, thread_count + 4u, false, upload, alloc_zero);
+			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u) on %u threads...\n",
+				args.nss.in_w, args.nss.in_h, args.nss.out_w, args.nss.out_h,
+				args.nss.pad_w, args.nss.pad_h, thread_count);
+			auto t0 = std::chrono::high_resolution_clock::now();
+			std::vector<std::thread> threads;
+			for(uint i = 1; i < thread_count; ++i)
+				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u); });
+			NssV1::nss_run_frame_serial(args, 0u);
+			for(auto& th : threads) th.join();
+			auto t1 = std::chrono::high_resolution_clock::now();
+			printf("Native NSS runtime: %ld ms\n",
+				(long)std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
+
+			const auto rgba = NssV1Host::linear_fp16_to_srgb_rgba8(
+				args.nss.out_colour[0], args.nss.out_w, args.nss.out_h, args.nss.exposure);
+			stbi_flip_vertically_on_write(false);
+			stbi_write_png(sim_config.get_string("nss-output").c_str(),
+				int(args.nss.out_w), int(args.nss.out_h), 4, rgba.data(), 0);
+			printf("Wrote %s\n", sim_config.get_string("nss-output").c_str());
+
+			const auto dump_dir = sim_config.get_string("nss-dump-dir");
+			if(!dump_dir.empty())
+			{
+				std::filesystem::create_directories(dump_dir);
+				std::filesystem::path dp(dump_dir);
+				NssV1Host::dump_fp16_as_f32(dp / "input_tensor.f32", args.nss.input_tensor, size_t(args.nss.pad_h) * args.nss.pad_w * 12u);
+				const auto& kL = args.nss.layers[NssV1::KPN_LAYER];
+				const auto& tL = args.nss.layers[NssV1::TEMPORAL_LAYER];
+				NssV1Host::dump_fp16_as_f32(dp / "kpn_params.f32", kL.out, size_t(kL.out_h) * kL.out_w * kL.cout);
+				NssV1Host::dump_fp16_as_f32(dp / "temporal_params.f32", tL.out, size_t(tL.out_h) * tL.out_w * tL.cout);
+				NssV1Host::dump_fp16_as_f32(dp / "out_colour_linear.f32", args.nss.out_colour[0], size_t(args.nss.out_h) * args.nss.out_w * 3u);
+			}
+			return 0;
+		}
+		catch(const std::exception& e) { fprintf(stderr, "NSS error: %s\n", e.what()); return 1; }
 	}
 
     if(workload=="rr-e-core") {
