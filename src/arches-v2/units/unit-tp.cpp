@@ -103,7 +103,6 @@ void UnitTP::_process_load_return(const MemoryReturn& ret)
 {
 	BitStack58 dst = ret.dst;
 	uint ret_thread_id = dst.pop(4);
-	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	ThreadData& ret_thread = _thread_data[ret_thread_id];
 	//Acknowledgement of a store into mma_ordered_ranges (M2.6b): no data, no register; it may release an mma.
 	if(ret.type == MemoryRequest::Type::STORE)
@@ -112,6 +111,7 @@ void UnitTP::_process_load_return(const MemoryReturn& ret)
 		ret_thread.stores_awaiting_ack--;
 		return;
 	}
+	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	if(ret.type == MemoryRequest::Type::BARRIER)
 	{
 		_assert(ret_thread.barrier_waiting);
