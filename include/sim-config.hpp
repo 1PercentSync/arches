@@ -100,18 +100,7 @@ public:
 		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
 
 		set_param("workload", "pt");
-		//Synthetic denoiser
-		set_param("den-width", 32);
-		set_param("den-height", 32);
-		set_param("den-channels", 32);
-		set_param("den-passes", 1);
-		set_param("den-mma", 0); //1: build the buffers of the -mma denoiser kernels (M2.6c)
 		set_param("serial-frames", 2);
-		set_param("serial-pt-only", 0);
-		set_param("serial-stats", 0);
-		set_param("m1-metrics", 0); //Whole-run counter ledger with explicit exit tail.
-		set_param("m1-snapshot-dir", std::string()); //Optional host-side raw output evidence.
-		set_param("serial-buffers", 1); //Mutable output slots; immutable input/weights remain shared.
 		set_param("parallel-split", "tm");
 		set_param("pt-share", 50);
 		set_param("parallel-frames", 3);
@@ -149,10 +138,9 @@ public:
         }
 		const auto workload = get_string("workload");
 		const bool is_nss = (workload == "nss" || workload == "serial-nss" || workload == "parallel-nss");
-		if(workload != "pt" && workload != "parallel-role-test" &&
-		   workload != "parallel-work-test" && workload != "parallel" && !is_nss)
+		if(workload != "pt" && !is_nss)
 		{
-			printf("Error: workload must be pt, parallel-role-test, parallel-work-test, parallel, nss, serial-nss, or parallel-nss\n");
+			printf("Error: workload must be pt, nss, serial-nss, or parallel-nss\n");
 			exit(1);
 		}
 		if(is_nss && get_string("nss-assets-dir").empty())
@@ -179,71 +167,20 @@ public:
 			printf("Error: serial-frames must be at least 1\n");
 			exit(1);
 		}
-
-        const int serial_buffers = get_int("serial-buffers");
-        if(serial_buffers != 1 && serial_buffers != 2)
-        {
-            printf("Error: serial-buffers must be 1 or 2\n");
-            exit(1);
-        }
-        if(serial_buffers == 2 && (workload != "pt" || get_int("serial-stats") != 1))
-        {
-            printf("Error: serial-buffers=2 requires the serial ELF under workload=pt and serial-stats=1\n");
-            exit(1);
-        }
-        const int m1_metrics = get_int("m1-metrics");
-        if((m1_metrics != 0 && m1_metrics != 1) ||
-           (m1_metrics && workload != "parallel" && !(workload == "pt" && get_int("serial-stats") == 1)))
-        {
-            printf("Error: m1-metrics must be 0 or 1 and requires parallel or serial-stats\n");
-            exit(1);
-        }
-        if(!get_string("m1-snapshot-dir").empty() &&
-           workload != "parallel" && !(workload == "pt" && get_int("serial-stats") == 1))
-        {
-            printf("Error: m1-snapshot-dir requires parallel or a serial-stats run\n");
-            exit(1);
-        }
-		const int serial_pt_only = get_int("serial-pt-only");
-		const int serial_stats = get_int("serial-stats");
-		if(serial_pt_only < 0 || serial_pt_only > 1 || serial_stats < 0 || serial_stats > 1)
-		{
-			printf("Error: serial-pt-only and serial-stats must be 0 or 1\n");
-			exit(1);
-		}
-		if(workload != "pt" && (serial_pt_only || serial_stats))
-		{
-			printf("Error: serial-pt-only and serial-stats require the serial ELF under --workload=pt\n");
-			exit(1);
-		}
-		if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel" || workload == "parallel-nss")
+		if(workload == "parallel-nss")
 		{
 			const auto split = get_string("parallel-split");
 			const int pt_share = get_int("pt-share");
-			if((split != "tm" && split != "thread") || pt_share < 1 || pt_share > 99)
-			{
-				printf("Error: parallel-split must be tm or thread, and pt-share must be 1 through 99\n");
-				exit(1);
-			}
-			if(workload == "parallel-nss" && split != "tm")
+			if(split != "tm")
 			{
 				printf("Error: parallel-nss uses ByTM spatial partitioning (--parallel-split=tm)\n");
 				exit(1);
 			}
-		}
-
-		if(workload == "parallel" && (get_int("parallel-frames") < 2 || get_int("den-passes") != 1))
-		{
-			printf("Error: parallel requires at least two frames and exactly one denoiser pass per frame\n");
-			exit(1);
-		}
-
-		//8x8 token windows, channels / 8 MLP branches
-		if(get_int("den-width") < 8 || get_int("den-width") % 8 || get_int("den-height") < 8 || get_int("den-height") % 8 ||
-			get_int("den-channels") < 8 || get_int("den-channels") % 8 || get_int("den-passes") < 1)
-		{
-			printf("Error: den-width, den-height and den-channels must be positive multiples of 8, den-passes at least 1\n");
-			exit(1);
+			if(pt_share < 1 || pt_share > 99)
+			{
+				printf("Error: pt-share must be 1 through 99\n");
+				exit(1);
+			}
 		}
 
 		camera = rtm::Camera(get_int("framebuffer-width"), get_int("framebuffer-height"),
@@ -255,19 +192,6 @@ public:
 	int get_int(const std::string& key) const { return find(key, Param::INT)->second.i; }
 	float get_float(const std::string& key) const { return find(key, Param::FLOAT)->second.f; }
 	std::string get_string(const std::string& key) const { return find(key, Param::STRING)->second.s; }
-
-	//Denoiser fields of the kernel arguments, shared by the simulator and the native kernel
-	template <typename KernelArgs>
-	void get_denoiser_config(KernelArgs& args) const
-	{
-		args.den_width = get_int("den-width");
-		args.den_height = get_int("den-height");
-		args.den_channels = get_int("den-channels");
-		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8; //as DLSS RR's levels
-		args.den_passes = get_int("den-passes");
-		args.den_regions = 2; //Separate input and output grids. Chained passes require cache coherence.
-		args.den_mma = get_int("den-mma") != 0;
-	}
 
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }
 	void set_param(const std::string& key, float value) { _params[key].type = Param::FLOAT; _params[key].f = value; }

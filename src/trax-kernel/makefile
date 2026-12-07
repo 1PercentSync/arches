@@ -9,12 +9,11 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 HEADERS := $(wildcard *.hpp) $(wildcard ../../include/*.hpp) $(wildcard ../../include/rtm/*.hpp)
-KERNELS := kernel thrdid-test barrier-test denoiser den-args-test stack-test serial parallel-role-test parallel-work-test parallel mma-test mma-data-test mma-order-test mma-dep-test mma-sync-test mma-fence-test scratch-test tm-barrier-test mma-scratch-test denoiser-mma serial-mma parallel-mma nss serial-nss parallel-nss nss-scratch serial-nss-scratch parallel-nss-scratch
-DUMPS := kernel.dump denoiser.dump
-STACK_TEST_BYTES ?= 49152
+KERNELS := kernel thrdid-test barrier-test mma-test mma-data-test mma-order-test mma-dep-test mma-sync-test mma-fence-test scratch-test tm-barrier-test mma-scratch-test nss serial-nss parallel-nss nss-scratch serial-nss-scratch parallel-nss-scratch
+DUMPS := kernel.dump
 .PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS) $(DUMPS))
 all: riscv
-riscv: $(addprefix $(RISCV_OUTPUT_DIR)/,kernel denoiser)
+riscv: $(RISCV_OUTPUT_DIR)/kernel
 riscv-dissasm: $(addprefix $(RISCV_OUTPUT_DIR)/,$(DUMPS))
 # Preserve the familiar target names while keeping generated files outside.
 $(foreach name,$(KERNELS) $(DUMPS),$(eval riscv/$(name): $(RISCV_OUTPUT_DIR)/$(name)))
@@ -24,25 +23,8 @@ $(RISCV_OUTPUT_DIR)/kernel: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/thrdid-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_THRDID=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/parallel-role-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_PARALLEL_ROLES=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/parallel-work-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_PARALLEL_WORK=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/barrier-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/denoiser: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_DENOISER=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/serial: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/parallel: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL=1 -I ../../include main.cpp -o "$@"
-# M2.6c: the same denoiser kernels with both projections on the matrix unit; run them with --den-mma=1.
-$(RISCV_OUTPUT_DIR)/denoiser-mma: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_DENOISER=1 -DTRAX_DEN_MMA=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/serial-mma: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL=1 -DTRAX_DEN_MMA=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/parallel-mma: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL=1 -DTRAX_DEN_MMA=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_NSS=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/serial-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
@@ -55,10 +37,6 @@ $(RISCV_OUTPUT_DIR)/serial-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/parallel-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/den-args-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_DEN_ARGS=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/stack-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_STACK=$(STACK_TEST_BYTES) -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/mma-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/mma-data-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)

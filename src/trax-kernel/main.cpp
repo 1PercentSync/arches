@@ -3,7 +3,6 @@
 #include "include.hpp"
 #include "intersect.hpp"
 #include "custom-instr.hpp"
-#include "denoiser.hpp"
 #include "nss.hpp"
 
 #ifndef __riscv
@@ -197,34 +196,11 @@ inline static void thrdid_test(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_TEST_PARALLEL_ROLES || TRAX_KERNEL_TEST_PARALLEL_WORK
-inline static void parallel_test(const TRaXKernelArgs& args)
-{
-	const auto& layout = args.parallel_layout;
-	const uint32_t id = thrdid();
-	const uint32_t tm = tm_index(id), tp = tp_index(id), slot = thread_index(id);
-	if(tm >= layout.num_tms || tp >= layout.tps_per_tm || slot >= layout.threads_per_tp) return;
-	const auto worker = layout.worker(tm, tp, slot);
-#if TRAX_KERNEL_TEST_PARALLEL_ROLES
-	const uint32_t index = layout.thread_index(tm, tp, slot);
-	//Zero means missing output. The result stores the group rank and the PT bit.
-	args.framebuffer[index] = 1u + 2u * worker.rank + uint32_t(worker.is_pt);
-#else
-	const auto work = layout.work(worker);
-	const uint32_t items = worker.is_pt ? args.framebuffer_size : uint32_t(denoiser_window_count(args));
-	//The work test places window owners directly after the pixel owners.
-	uint32_t* owners = args.framebuffer + (worker.is_pt ? 0u : args.framebuffer_size);
-	for(uint32_t index = work.first; index < items; index += work.stride)
-		owners[index] = worker.rank + 1u;
-#endif
-}
-#endif
-
 #if TRAX_KERNEL_TEST_BARRIER
 //Built by `make riscv/barrier-test`: three work loops separated by two barriers. Each loop reads
 //what another thread wrote in the previous loop, so the result is only right if the barrier waited
 //for every thread and every store, and if the work index restarted from 0 after each barrier.
-//Expected framebuffer afterwards: lower half 2, upper half 4. scripts/m1/check-barrier.py checks it.
+//Expected framebuffer afterwards: lower half 2, upper half 4.
 inline static void barrier_test(const TRaXKernelArgs& args)
 {
 	const uint n = args.framebuffer_size, half = n / 2;
@@ -236,40 +212,6 @@ inline static void barrier_test(const TRaXKernelArgs& args)
 	barrier();
 	for(uint i = fchthrd(); i < half; i = fchthrd())
 		args.framebuffer[i + half] = (args.framebuffer[i] == 2) ? 4 : 0x00bad002;
-}
-#endif
-
-#if TRAX_KERNEL_TEST_DEN_ARGS
-//Built by `make riscv/den-args-test`: one pixel per value, the denoiser configuration, then its tokens, then its weights
-inline static void den_args_test(const TRaXKernelArgs& args)
-{
-	const uint32_t config[6] = {args.den_width, args.den_height, args.den_channels, args.den_heads, args.den_passes, args.den_regions};
-	const uint32_t num_tokens = args.den_regions * args.den_height * args.den_width * args.den_channels;
-	const uint32_t num_weights = args.den_passes * den_weight_count(args.den_channels, args.den_heads);
-	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
-	{
-		uint32_t i = index, value = 0;
-		if(i < 6) value = config[i];
-		else if((i -= 6) < num_tokens) value = ((const uint32_t*)args.den_tokens)[i];
-		else if((i -= num_tokens) < num_weights) value = ((const uint32_t*)args.den_weights)[i];
-		args.framebuffer[index] = value;
-	}
-}
-#endif
-
-#if TRAX_KERNEL_TEST_STACK
-//Built by `make riscv/stack-test`: fills TRAX_KERNEL_TEST_STACK bytes of stack and stores how many words read back intact
-inline static void stack_test(const TRaXKernelArgs& args)
-{
-	constexpr uint32_t WORDS = TRAX_KERNEL_TEST_STACK / 4;
-	volatile uint32_t words[WORDS];
-	for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
-	{
-		for(uint32_t i = 0; i < WORDS; ++i) words[i] = index * 0x9e3779b1u + i;
-		uint32_t intact = 0;
-		for(uint32_t i = 0; i < WORDS; ++i) intact += words[i] == index * 0x9e3779b1u + i;
-		args.framebuffer[index] = intact;
-	}
 }
 #endif
 
@@ -723,21 +665,20 @@ inline static void mma_scratch_test(const TRaXKernelArgs& args)
 		out[1] = s1;
 		out[2] = s2;
 		out[3] = 0xA5000000u | count;
-		for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) out[4 + e] = got1[e];
+		volatile uint32_t* outv = out + 4;
+		for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) outv[e] = got1[e];
 	}
 }
 #endif
 
-#if TRAX_KERNEL_PARALLEL || TRAX_KERNEL_PARALLEL_NSS
+#if TRAX_KERNEL_PARALLEL_NSS
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
 {
 	//Custom-0, funct3 7. The marker itself is excluded from the issue counters.
 	asm volatile(".insn i 0x0b, 7, x0, x0, %0" : : "i"(static_cast<uint32_t>(role)) : "memory");
 }
-#endif
 
-#if TRAX_KERNEL_PARALLEL_NSS
 inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 {
 	const uint32_t frames = args.parallel_frames;
@@ -753,7 +694,7 @@ inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 	{
 		if(worker.is_pt && round < frames && work.first < pt_items)
 		{
-			uint32_t* framebuffer = m1_framebuffer(args, round, 2);
+			uint32_t* framebuffer = frame_framebuffer(args, round);
 			mark_parallel_issue<ParallelIssueRole::PT>();
 			for(uint32_t pixel = work.first; pixel < pt_items; pixel += work.stride)
 				trace_pixel(args, framebuffer, pixel);
@@ -775,58 +716,13 @@ inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_PARALLEL
-
-inline static void parallel_kernel(const TRaXKernelArgs& args)
-{
-	const uint32_t frames = args.parallel_frames;
-	if(frames == 0) return;
-	const auto& layout = args.parallel_layout;
-	const uint32_t id = thrdid();
-	const auto worker = layout.worker(tm_index(id), tp_index(id), thread_index(id));
-	const auto work = layout.work(worker);
-	const uint32_t windows = static_cast<uint32_t>(denoiser_window_count(args));
-
-	//Start with PT alone, then overlap PT(r) with denoising(r-1), and finish with denoising alone.
-	for(uint32_t round = 0; round <= frames; ++round)
-	{
-		if(worker.is_pt && round < frames && work.first < args.framebuffer_size)
-		{
-			uint32_t* framebuffer = m1_framebuffer(args, round, 2);
-			mark_parallel_issue<ParallelIssueRole::PT>();
-			for(uint32_t pixel = work.first; pixel < args.framebuffer_size; pixel += work.stride)
-				trace_pixel(args, framebuffer, pixel);
-			mark_parallel_issue<ParallelIssueRole::Inactive>();
-		}
-		if(!worker.is_pt && round > 0 && work.first < windows)
-		{
-			const uint32_t frame = round - 1u;
-			float* output = m1_denoiser_output(args, frame, 2);
-			const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, output};
-			mark_parallel_issue<ParallelIssueRole::Denoiser>();
-			for(uint32_t window = work.first; window < windows; window += work.stride)
-				den_window(args, buffers, window);
-			mark_parallel_issue<ParallelIssueRole::Inactive>();
-		}
-		//Even idle threads take part so both groups finish before the next round reuses a slot.
-		barrier();
-	}
-}
-#endif
-
 #ifdef __riscv 
 int main()
 {
 #if TRAX_KERNEL_TEST_THRDID
 	thrdid_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_TEST_PARALLEL_ROLES || TRAX_KERNEL_TEST_PARALLEL_WORK
-	parallel_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_BARRIER
 	barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_TEST_DEN_ARGS
-	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_TEST_STACK
-	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA
 	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
@@ -851,7 +747,7 @@ int main()
 		const uint32_t frames = args.serial_frames;
 		for(uint32_t frame = 0; frame < frames; ++frame)
 		{
-			pt_pass(args, m1_framebuffer(args, frame, 2));
+			pt_pass(args, frame_framebuffer(args, frame));
 			barrier();
 			NssV1::nss_run_frame_serial(args, frame & 1u);
 			barrier();
@@ -859,25 +755,6 @@ int main()
 	}
 #elif TRAX_KERNEL_NSS
 	NssV1::nss_run_frame_serial(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS, 0u);
-#elif TRAX_KERNEL_PARALLEL
-	parallel_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_SERIAL
-	const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
-	const uint32_t frames = args.serial_frames;
-	const bool pt_only = args.serial_pt_only != 0;
-    //Inputs and weights remain immutable and shared, matching the parallel workload.
-    //Only PT and denoiser outputs alternate; no new cache flush or barrier is added.
-    for(uint32_t frame = 0; frame < frames; ++frame)
-    {
-        pt_pass(args, m1_framebuffer(args, frame, args.serial_buffers));
-        barrier();
-        if(!pt_only)
-            denoiser_pass(args, {args.den_tokens, args.den_weights,
-                                m1_denoiser_output(args, frame, args.serial_buffers)});
-        barrier();
-    }
-#elif TRAX_KERNEL_DENOISER
-	denoiser(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #else
 	kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #endif
@@ -893,7 +770,7 @@ int main(int argc, char* argv[])
 	sim_config.parse(argc, argv);
 
 	const auto workload = sim_config.get_string("workload");
-	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel" || workload == "parallel-nss")
+	if(workload == "parallel-nss")
 	{
 		fprintf(stderr, "Error: parallel workloads require the simulated hardware thread IDs\n");
 		return 1;
@@ -969,7 +846,6 @@ int main(int argc, char* argv[])
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	args.max_bounces = sim_config.get_int("bounces");
-	sim_config.get_denoiser_config(args);
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
@@ -1085,25 +961,6 @@ int main(int argc, char* argv[])
 	args.material_indices = mesh.material_indices.data();
 	args.materials = mesh.materials.data();
 
-	std::vector<float> den_tokens, den_weights;
-	generate_denoiser_buffers(args, den_tokens, den_weights);
-	args.den_tokens = den_tokens.data();
-	args.den_weights = den_weights.data();
-	//M2.6c: buffers of the -mma denoiser kernels
-	std::vector<uint16_t> den_weights_h;
-	std::vector<float> den_zero;
-	std::vector<uint8_t> den_workspace;
-	if(args.den_mma)
-	{
-		generate_denoiser_mma_weights(den_weights, den_weights_h);
-		den_zero.assign(64 * 32, 0.0f);
-		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
-		den_workspace.resize(denoiser_window_count(args) * args.den_workspace_stride);
-		args.den_weights_h = den_weights_h.data();
-		args.den_zero = den_zero.data();
-		args.den_workspace = den_workspace.data();
-	}
-
 	printf("\nStarting Traversal\n");
 	auto start = std::chrono::high_resolution_clock::now();
 
@@ -1113,8 +970,6 @@ int main(int argc, char* argv[])
 	set_native_barrier_threads(thread_count);
 #if TRAX_KERNEL_TEST_BARRIER
 	auto entry = barrier_test;
-#elif TRAX_KERNEL_TEST_DEN_ARGS
-	auto entry = den_args_test;
 #elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
 	auto entry = mma_data_test;
 #elif TRAX_KERNEL_TEST_MMA_ORDER
@@ -1129,8 +984,6 @@ int main(int argc, char* argv[])
 	auto entry = tm_barrier_test;
 #elif TRAX_KERNEL_TEST_MMA_SCRATCH
 	auto entry = mma_scratch_test;
-#elif TRAX_KERNEL_DENOISER
-	auto entry = denoiser;
 #else
 	auto entry = kernel;
 #endif
