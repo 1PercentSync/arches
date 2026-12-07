@@ -7,6 +7,10 @@
 // =============================================================================
 // Arm Neural Super Sampling (NSS) v1 Low — Arches + UnitMMA + 64 KB Scratchpad
 // =============================================================================
+// Arm open-source references:
+//   - Vulkan shaders: https://huggingface.co/Arm/neural-super-sampling (scenario/*.h)
+//   - PyTorch model:  https://github.com/arm/neural-graphics-model-gym (src/ng_model_gym/usecases/nss/model/model_blocks_v1.py)
+//
 // Structure aligns block-by-block with Arm's open-source NSS v1 reference:
 //   Section 0 · Common helpers & software samplers   (Ref: scenario/common.h)
 //   Section 1 · Stage 1: PreProcess                  (Ref: scenario/1_pre_process_shared.h)
@@ -251,6 +255,7 @@ inline Vec3 average_warped_history_2x2(
 	return { hist_acc.x * 0.25f, hist_acc.y * 0.25f, hist_acc.z * 0.25f };
 }
 
+// Ref: scenario/1_pre_process_shared.h :: RGBToYCoCg
 inline Vec3 rgb_to_ycocg(Vec3 rgb)
 {
 	const float co = rgb.x - rgb.z;
@@ -260,6 +265,7 @@ inline Vec3 rgb_to_ycocg(Vec3 rgb)
 	return { y, co, cg };
 }
 
+// Ref: scenario/1_pre_process_shared.h :: LoadColourForDerivativeAtPixel + RGBToYCoCg
 inline Vec3 load_deriv_ycocg(const Args& a, int32_t x, int32_t y)
 {
 	const int32_t rx = reflect_idx(x, int32_t(a.in_w));
@@ -271,6 +277,7 @@ inline Vec3 load_deriv_ycocg(const Args& a, int32_t x, int32_t y)
 	return rgb_to_ycocg(c);
 }
 
+// Ref: scenario/1_pre_process_shared.h :: ComputeDerivativeDelta
 inline float deriv_delta(Vec3 a, Vec3 b)
 {
 	const float dy  = a.x - b.x;
@@ -385,7 +392,7 @@ inline float calculate_motion_detector(Vec2 motion, float render_w, float render
 	return fast_sqrtf((fast_clamp(mlen, k_min, k_max) - k_min) / fast_max(k_max - k_min, EPS_F));
 }
 
-// Ref: scenario/1_pre_process_shared.h :: EncodeNearestOffsetQuadUNormRG8
+// Ref: scenario/common.h :: EncodeNearestDepthCoordNibble (used by EncodeNearestOffsetQuadUNormRG8)
 inline uint8_t encode_offset_nibble(int32_t ox, int32_t oy)
 {
 	ox = clampi(ox, -1, 2);
@@ -499,6 +506,7 @@ constexpr uint32_t SCRATCH_BT_OFFSET    = SCRATCH_TILES_PER_TM * WS_STRIDE; // 4
 constexpr uint32_t SCRATCH_BT_BYTES     = N_TILE * K_TILE * sizeof(uint16_t); // 8192 B
 static_assert(SCRATCH_BT_OFFSET + SCRATCH_BT_BYTES <= Scratchpad::BYTES, "NSS scratchpad layout exceeds 64 KB");
 
+// Ref: ng_model_gym/usecases/nss/model/model_blocks_v1.py :: ConvBlock / AutoEncoderV1.forward
 __attribute__((noinline))
 inline void nss_conv_layer_scratch(
 	const Args& a, uint32_t layer_idx,
