@@ -324,7 +324,7 @@ constexpr uint32_t MMA_DATA_DESC = 8128;  //6 x 64-bit descriptor registers per 
 
 #endif
 
-#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP || TRAX_KERNEL_TEST_MMA_SYNC
 inline static uint32_t mma_data_hash(uint32_t x)
 {
 	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -474,6 +474,68 @@ inline static void mma_order_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_MMA_SYNC
+//Built by `make riscv/mma-sync-test` (M2.5b). Synchronisation across threads and TMs, in three phases:
+//  1. every item's A, Bt, C are written and D is filled with a sentinel; barrier
+//  2. a producer issues the item's mma and does NOT wait for it; it reads D once at once (an unsynchronised
+//     read, which on the simulator still sees the sentinel) and records its TM; barrier. The barrier cannot
+//     issue while the mma's status register is pending, and its drain waits for D's stores.
+//  3. a consumer, usually another thread and often on another TM, copies D to `out` and records its TM.
+//scripts/m2/check-mma-sync.py checks out and D against contract v1 and counts cross-TM items.
+constexpr uint32_t MMA_SYNC_REGION = 4096;
+constexpr uint32_t MMA_SYNC_BT = 256, MMA_SYNC_C = 512, MMA_SYNC_D = 1024, MMA_SYNC_OUT = 1536, MMA_SYNC_META = 2048;
+
+inline static void mma_sync_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = args.framebuffer_size * 4 / MMA_SYNC_REGION;
+	if(items > 256) items = 256;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_SYNC_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_SYNC_C);
+		uint32_t* d = reinterpret_cast<uint32_t*>(base + MMA_SYNC_D);
+		for(uint32_t e = 0; e < 64; ++e)
+		{
+			a[e] = mma_data_half(mma_data_hash((i << 20) | (8u << 16) | e));
+			bt[e] = mma_data_half(mma_data_hash((i << 20) | (9u << 16) | e));
+			c[e] = mma_data_c(mma_data_hash((i << 20) | (10u << 16) | e));
+			d[e] = 0x7fc0dead;
+		}
+		reinterpret_cast<uint32_t*>(base + MMA_SYNC_META)[3] = 0xffffffffu; //status slot, see phase 2
+	}
+	barrier();
+	//The status of the thread's last mma stays in its register until after the next barrier: nothing waits
+	//for it before then, so only the barrier itself can hold the thread until the mma has finished.
+	uint32_t status = 0;
+	uint32_t* status_slot = nullptr;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint32_t* meta = reinterpret_cast<uint32_t*>(base + MMA_SYNC_META);
+		float* d = reinterpret_cast<float*>(base + MMA_SYNC_D);
+		status = mma(reinterpret_cast<const uint16_t*>(base), reinterpret_cast<const uint16_t*>(base + MMA_SYNC_BT),
+			reinterpret_cast<const float*>(base + MMA_SYNC_C), d, 8, 8, 8, 8, 8, 8, 8);   //no mma_wait
+		meta[2] = reinterpret_cast<volatile const uint32_t*>(d)[0];                      //unsynchronised read
+		meta[0] = tm_index(thrdid());
+		status_slot = meta + 3;
+	}
+	barrier();
+	if(status_slot) *status_slot = mma_wait(status); //already answered: the barrier waited for it
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint32_t* meta = reinterpret_cast<uint32_t*>(base + MMA_SYNC_META);
+		const volatile uint32_t* d = reinterpret_cast<const volatile uint32_t*>(base + MMA_SYNC_D);
+		uint32_t* out = reinterpret_cast<uint32_t*>(base + MMA_SYNC_OUT);
+		for(uint32_t e = 0; e < 64; ++e) out[e] = d[e];
+		meta[1] = tm_index(thrdid());
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -538,6 +600,8 @@ int main()
 	mma_data_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_ORDER
 	mma_order_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_SYNC
+	mma_sync_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL
@@ -743,6 +807,8 @@ int main(int argc, char* argv[])
 	auto entry = mma_data_test;
 #elif TRAX_KERNEL_TEST_MMA_ORDER
 	auto entry = mma_order_test;
+#elif TRAX_KERNEL_TEST_MMA_SYNC
+	auto entry = mma_sync_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else
