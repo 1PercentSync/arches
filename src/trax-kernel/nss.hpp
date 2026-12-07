@@ -491,7 +491,9 @@ inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile
 				const int32_t ix = bx + kTapDx[tap];
 				if(ix < 0 || ix >= eff_w || iy < 0 || iy >= eff_h)
 				{
-					for(uint32_t q = 0; q < cin_q; ++q) *dst64++ = 0ull;
+					volatile uint64_t* z = dst64;
+					for(uint32_t q = 0; q < cin_q; ++q) z[q] = 0ull;
+					dst64 += cin_q;
 				}
 				else
 				{
