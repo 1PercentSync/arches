@@ -440,6 +440,103 @@ int main()
 			"one L1 request per cycle, stores_in_flight back to 0, all 3 engines used");
 	}
 
+	// 10. Full FP16 range through the unit (M2.5c): every finite code plus +-0, +-Inf, NaN and subnormals in A and Bt,
+	//     random FP32 bit patterns (specials included) in C. D is compared by the contract rule (bitwise, any NaN
+	//     equals any NaN); every other byte must be untouched.
+	{
+		Rng rng{0x57494445ull};
+		const uint16_t specials[] = {0x0000, 0x8000, 0x7c00, 0xfc00, 0x7e00, 0xfe01, 0x0001, 0x8001, 0x03ff, 0x0400, 0x7bff, 0xfbff};
+		auto any_half = [&]() -> uint16_t {
+			if(rng.below(8) == 0) return specials[rng.below(sizeof(specials) / sizeof(specials[0]))];
+			for(;;) { const uint16_t h = uint16_t(rng.next()); if(((h >> 10) & 31) != 31) return h; }
+		};
+		uint32_t cases = 0, d_bad = 0, other_bad = 0, nans = 0;
+		for(int t = 0; t < 80; ++t)
+		{
+			Rig rig(1, 3, 1 + rng.below(64), 1 + rng.below(20), 1 << 18);
+			MMADesc::Fields f{};
+			f.m = 1 + rng.below(16); f.n = 1 + rng.below(16); f.k = 1 + rng.below(32);
+			f.lda = f.k + rng.below(3); f.ldb = f.k + rng.below(3); f.ldc = f.n + rng.below(3); f.ldd = f.n + rng.below(3);
+			f.a = 0x1000; f.bt = 0x4000; f.c = 0x8000; f.d = rng.below(4) == 0 ? f.c : 0xc000;
+			if(f.d == f.c) f.ldd = f.ldc;
+			for(auto& b : rig.mem.bytes) b = uint8_t(rng.next());
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t q = 0; q < f.k; ++q) { const uint16_t h = any_half(); std::memcpy(&rig.mem.bytes[f.a + (uint64_t(i) * f.lda + q) * 2], &h, 2); }
+			for(uint32_t j = 0; j < f.n; ++j)
+				for(uint32_t q = 0; q < f.k; ++q) { const uint16_t h = any_half(); std::memcpy(&rig.mem.bytes[f.bt + (uint64_t(j) * f.ldb + q) * 2], &h, 2); }
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t j = 0; j < f.n; ++j)
+				{
+					uint32_t bits = uint32_t(rng.next());
+					if(rng.below(16) == 0) bits = (rng.below(2) << 31) | 0x7f800000u | (rng.below(4) == 0 ? 0x400000u : 0u); //Inf or NaN
+					std::memcpy(&rig.mem.bytes[f.c + (uint64_t(i) * f.ldc + j) * 4], &bits, 4);
+				}
+			std::vector<uint8_t> expect = rig.mem.bytes;
+			const MMARef::Shape s{f.m, f.n, f.k, f.lda, f.ldb, f.ldc, f.ldd};
+			MMARef::mma(s, reinterpret_cast<const uint16_t*>(expect.data() + f.a), reinterpret_cast<const uint16_t*>(expect.data() + f.bt),
+				reinterpret_cast<const float*>(expect.data() + f.c), reinterpret_cast<float*>(expect.data() + f.d));
+			std::vector<std::deque<MemoryRequest>> q(1);
+			q[0].push_back(make_request(f, 0, 9, 1));
+			const auto r = rig.run(q);
+			++cases;
+			if(r.size() != 1 || r[0].status != 0) { ++d_bad; continue; }
+			// D elements by the contract rule; then blank D in both copies and require every other byte equal.
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t j = 0; j < f.n; ++j)
+				{
+					const uint64_t at = f.d + (uint64_t(i) * f.ldd + j) * 4;
+					float want, got;
+					std::memcpy(&want, &expect[at], 4);
+					std::memcpy(&got, &rig.mem.bytes[at], 4);
+					d_bad += !MMARef::same_result(want, got);
+					nans += want != want;
+					std::memset(&expect[at], 0, 4);
+					std::memset(&rig.mem.bytes[at], 0, 4);
+				}
+			other_bad += rig.mem.bytes != expect;
+		}
+		check(d_bad == 0 && other_bad == 0, std::to_string(cases) + " descriptors over the full FP16 range with specials: D equals MMARef by the contract rule (" +
+			std::to_string(nans) + " NaN results), every other byte untouched");
+	}
+
+	// 11. The largest tile, 64x64x64, with row strides up to 4000 elements (M2.5c): memory equals MMARef, and the
+	//     traffic is exactly the sectors the rows touch: with rows starting on a sector A and Bt take 4 sectors a row,
+	//     C 8, and D is written in 8 pieces a row.
+	{
+		Rng rng{0x4d415854ull};
+		bool ok = true;
+		std::string seen;
+		for(uint32_t ld : {64u, 1008u, 4000u}) // multiples of 16 and 8: every row starts on a sector
+		{
+			Rig rig(1, 5, 256, 8, size_t(8) << 20);
+			MMADesc::Fields f{0x10000, 0x10000 + uint64_t(64) * ld * 2, 0x10000 + uint64_t(128) * ld * 2, 0, ld, ld, ld, ld, 64, 64, 64};
+			f.d = f.c + uint64_t(64) * ld * 4;
+			for(auto& b : rig.mem.bytes) b = uint8_t(rng.next());
+			for(uint32_t i = 0; i < 64; ++i)
+				for(uint32_t q = 0; q < 64; ++q)
+				{
+					const uint16_t a = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					const uint16_t b = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					const float c = float(int(rng.below(2001)) - 1000) / 64.0f;
+					std::memcpy(&rig.mem.bytes[f.a + (uint64_t(i) * ld + q) * 2], &a, 2);
+					std::memcpy(&rig.mem.bytes[f.bt + (uint64_t(i) * ld + q) * 2], &b, 2);
+					std::memcpy(&rig.mem.bytes[f.c + (uint64_t(i) * ld + q) * 4], &c, 4);
+				}
+			std::vector<uint8_t> expect = rig.mem.bytes;
+			const MMARef::Shape s{64, 64, 64, ld, ld, ld, ld};
+			MMARef::mma(s, reinterpret_cast<const uint16_t*>(expect.data() + f.a), reinterpret_cast<const uint16_t*>(expect.data() + f.bt),
+				reinterpret_cast<const float*>(expect.data() + f.c), reinterpret_cast<float*>(expect.data() + f.d));
+			std::vector<std::deque<MemoryRequest>> q(1);
+			q[0].push_back(make_request(f, 0, 3, 0));
+			const auto r = rig.run(q);
+			const bool this_ok = r.size() == 1 && r[0].status == 0 && rig.mem.bytes == expect && rig.mem.loads == 64 * 4 + 64 * 4 + 64 * 8 &&
+				rig.mem.stores == 64 * 8 && rig.unit.log.macs == 64 * 64 * 64 && rig.unit.log.compute_cycles == 64 * 64 * 64 / 256 + 5;
+			ok = ok && this_ok;
+			seen += " ld " + std::to_string(ld) + (this_ok ? " ok" : " BAD");
+		}
+		check(ok, "64x64x64:" + seen + " (1024 loads, 512 stores, 262144 multiply-adds, compute 1029 cycles each)");
+	}
+
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");
 	return failures ? 1 : 0;
 }
