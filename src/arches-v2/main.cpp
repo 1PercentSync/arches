@@ -1418,6 +1418,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		printf("                            \n");
 		printf("Cycle: %lld                 \n", simulator.current_cycle);
 		printf("Threads Launched: %d        \n", atomic_regs.iregs[0]);
+		if(any_nss)
+		{
+			uint64_t mma_reqs = 0;
+			for(const auto* m : mmas) mma_reqs += m->log.requests;
+			printf("NSS Barriers: global=%u group=%u | MMA reqs: %llu\n",
+				atomic_regs.iregs[2], atomic_regs.iregs[4], (unsigned long long)mma_reqs);
+		}
 		printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 		printf("                            \n");
 		printf("DRAM Read: %8.1f GB/s  (%.2f%%)\n", (float)dram_delta_log.bytes_read / delta_ns, 100.0f * dram_delta_log.bytes_read / delta / peak_dram_bandwidth);
