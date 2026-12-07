@@ -1,0 +1,412 @@
+// M2.2: independent checks for the host matrix-multiply-accumulate reference (include/mma-ref.hpp).
+//
+//   m2-mma-ref-test [summary.json]
+//
+// Exit code 0 only when every check passes. The JSON summary goes to stdout and, if given, to the file.
+// The checksums depend only on the fixed seeds and the contract, so builds with different compilers
+// must print the same values.
+
+#include "mma-ref.hpp"
+#include "rr-e-numeric.hpp"
+
+#include <cfenv>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using MMARef::Shape;
+using MMARef::Status;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what)
+{
+	if(!ok)
+	{
+		++failures;
+		std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+	}
+}
+
+std::string hex32(uint32_t x)
+{
+	char buffer[16];
+	std::snprintf(buffer, sizeof(buffer), "0x%08x", x);
+	return buffer;
+}
+
+// Second FP16 decoder, written from the value definition rather than from bit fields:
+// (-1)^s * 2^(e-15) * (1 + m/1024) for normals, (-1)^s * 2^-14 * (m/1024) for subnormals.
+float fp16_by_value(uint16_t h)
+{
+	const int s = h >> 15, e = (h >> 10) & 31, m = h & 1023;
+	double v;
+	if(e == 31) v = m ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+	else if(e == 0) v = std::ldexp(double(m), -24);
+	else v = std::ldexp(double(1024 + m), e - 25);
+	return float(s ? -v : v);
+}
+
+// Third view of the contract: same order, but every step done in binary64 and then rounded to
+// binary32. The product of two FP16 values is exact in binary64, and a binary64 sum of two binary32
+// values rounded to binary32 equals the correctly rounded binary32 sum (53 >= 2*24 + 2).
+void mma_by_double(const Shape& s, const uint16_t* a, const uint16_t* bt, const float* c, float* d)
+{
+	for(uint32_t i = 0; i < s.m; ++i)
+		for(uint32_t j = 0; j < s.n; ++j)
+		{
+			float acc = c[size_t(i) * s.ldc + j];
+			for(uint32_t k = 0; k < s.k; ++k)
+			{
+				const double p = double(fp16_by_value(a[size_t(i) * s.lda + k])) * double(fp16_by_value(bt[size_t(j) * s.ldb + k]));
+				acc = float(double(acc) + p);
+			}
+			d[size_t(i) * s.ldd + j] = acc;
+		}
+}
+
+// Same arithmetic as the contract with k descending. Used only to show the random data is order sensitive.
+void mma_reversed(const Shape& s, const uint16_t* a, const uint16_t* bt, const float* c, float* d)
+{
+	for(uint32_t i = 0; i < s.m; ++i)
+		for(uint32_t j = 0; j < s.n; ++j)
+		{
+			float acc = c[size_t(i) * s.ldc + j];
+			for(uint32_t k = s.k; k-- > 0;)
+				acc = acc + MMARef::fp16_to_fp32(a[size_t(i) * s.lda + k]) * MMARef::fp16_to_fp32(bt[size_t(j) * s.ldb + k]);
+			d[size_t(i) * s.ldd + j] = acc;
+		}
+}
+
+struct Rng
+{
+	uint64_t state;
+	uint64_t next()
+	{
+		uint64_t z = (state += 0x9e3779b97f4a7c15ull);
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+		z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+		return z ^ (z >> 31);
+	}
+	uint32_t below(uint32_t n) { return uint32_t(next() % n); }
+};
+
+// FNV-1a over the bits of the M x N result, row by row. NaNs are hashed as one canonical value because
+// the contract does not fix NaN payloads (x86 SSE and FMA, for example, propagate different NaN bits).
+struct Checksum
+{
+	uint64_t h = 0xcbf29ce484222325ull;
+	void add(float value)
+	{
+		const uint32_t x = value != value ? 0x7fc00000u : MMARef::float_bits(value);
+		for(int b = 0; b < 4; ++b)
+		{
+			h ^= (x >> (8 * b)) & 0xffu;
+			h *= 0x100000001b3ull;
+		}
+	}
+};
+
+constexpr uint16_t PAD16 = 0x7e01;                 // NaN with a recognisable payload
+constexpr uint32_t PAD32_BITS = 0x7fc0dead;        // NaN with a recognisable payload
+
+uint16_t h16(float x)
+{
+	// Only used for values that are exact in FP16; checked by the caller through the reference decoder.
+	return RRE::half_bits(x);
+}
+
+struct Case
+{
+	Shape s;
+	std::vector<uint16_t> a, bt;
+	std::vector<float> c, d;
+};
+
+Case make_case(uint32_t m, uint32_t n, uint32_t k, uint32_t pa, uint32_t pb, uint32_t pc, uint32_t pd)
+{
+	Case t;
+	t.s = {m, n, k, k + pa, k + pb, n + pc, n + pd};
+	t.a.assign(size_t(m) * t.s.lda, PAD16);
+	t.bt.assign(size_t(n) * t.s.ldb, PAD16);
+	t.c.assign(size_t(m) * t.s.ldc, MMARef::bits_float(PAD32_BITS));
+	t.d.assign(size_t(m) * t.s.ldd, MMARef::bits_float(PAD32_BITS));
+	return t;
+}
+
+// True when every element of D outside the M x N region still holds the sentinel bits.
+bool padding_intact(const Case& t)
+{
+	for(uint32_t i = 0; i < t.s.m; ++i)
+		for(uint32_t j = t.s.n; j < t.s.ldd; ++j)
+			if(MMARef::float_bits(t.d[size_t(i) * t.s.ldd + j]) != PAD32_BITS) return false;
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+std::string check_environment()
+{
+	check(std::fegetround() == FE_TONEAREST, "rounding mode is round-to-nearest");
+	volatile float tiny = MMARef::bits_float(0x00000001u);   // smallest FP32 subnormal
+	check(MMARef::float_bits(tiny + tiny) == 0x00000002u, "FP32 subnormals are not flushed to zero");
+	return "\"rounding\": \"FE_TONEAREST\", \"fp32_subnormals\": \"kept\"";
+}
+
+std::string check_decoders()
+{
+	uint32_t vs_value = 0, vs_rre = 0, nan_codes = 0;
+	for(uint32_t code = 0; code < 65536; ++code)
+	{
+		const uint16_t h = uint16_t(code);
+		const float x = MMARef::fp16_to_fp32(h);
+		const float v = fp16_by_value(h);
+		const float r = RRE::from_half(h);
+		if(x != x)
+		{
+			++nan_codes;
+			if(v == v) ++vs_value;
+		}
+		else if(MMARef::float_bits(x) != MMARef::float_bits(v)) ++vs_value;
+		if(MMARef::float_bits(x) != MMARef::float_bits(r)) ++vs_rre;   // RRE keeps NaN payloads the same way
+	}
+	check(vs_value == 0, "fp16_to_fp32 matches the value-based decoder on all 65536 codes");
+	check(vs_rre == 0, "fp16_to_fp32 matches RRE::from_half bit for bit on all 65536 codes");
+	check(nan_codes == 2046, "exactly 2046 FP16 NaN codes");
+	return "\"codes\": 65536, \"nan_codes\": " + std::to_string(nan_codes) +
+		", \"mismatch_value_decoder\": " + std::to_string(vs_value) +
+		", \"mismatch_rre_from_half\": " + std::to_string(vs_rre);
+}
+
+std::string check_hand_examples()
+{
+	int passed = 0;
+	auto run1 = [&](const char* name, uint16_t a0, uint16_t a1, uint32_t k, float c, uint32_t expected_bits) {
+		Case t = make_case(1, 1, k, 1, 1, 1, 1);
+		const uint16_t av[2] = {a0, a1};
+		for(uint32_t q = 0; q < k; ++q)
+		{
+			t.a[q] = av[q];
+			t.bt[q] = h16(1.0f);
+		}
+		t.c[0] = c;
+		check(MMARef::mma(t.s, t.a.data(), t.bt.data(), t.c.data(), t.d.data()) == Status::Ok, std::string(name) + " status");
+		const bool ok = MMARef::float_bits(t.d[0]) == expected_bits && padding_intact(t);
+		check(ok, std::string(name) + " expected " + hex32(expected_bits) + " got " + hex32(MMARef::float_bits(t.d[0])));
+		passed += ok;
+	};
+
+	// Example 1: 2x3x2 integers, every matrix padded by one element per row.
+	{
+		Case t = make_case(2, 2, 3, 1, 1, 1, 1);
+		const float a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+		const float b[2][3] = {{7, 9, 11}, {8, 10, 12}};   // Bt: row j is column j of B
+		for(uint32_t i = 0; i < 2; ++i)
+			for(uint32_t q = 0; q < 3; ++q)
+			{
+				t.a[i * t.s.lda + q] = h16(a[i][q]);
+				t.bt[i * t.s.ldb + q] = h16(b[i][q]);
+			}
+		for(uint32_t i = 0; i < 2; ++i)
+			for(uint32_t j = 0; j < 2; ++j) t.c[i * t.s.ldc + j] = 1.0f;
+		check(MMARef::mma(t.s, t.a.data(), t.bt.data(), t.c.data(), t.d.data()) == Status::Ok, "example 1 status");
+		const float expected[2][2] = {{59, 65}, {140, 155}};
+		bool ok = padding_intact(t);
+		for(uint32_t i = 0; i < 2; ++i)
+			for(uint32_t j = 0; j < 2; ++j) ok = ok && t.d[i * t.s.ldd + j] == expected[i][j];
+		check(ok, "example 1: D = [[59,65],[140,155]] and padding untouched");
+		passed += ok;
+	}
+	run1("example 2 (order)", h16(1), h16(1), 2, 16777216.0f, 0x4b800000u);   // 2^24, not 2^24 + 2
+	run1("example 3 (fp32 accumulator)", h16(1), h16(1), 2, 2048.0f, 0x45002000u);  // 2050
+	{
+		// Example 4: 0x2e66 (FP16 nearest to 0.1) times 10 (0x4900), C = 0.
+		Case t = make_case(1, 1, 1, 0, 0, 0, 0);
+		t.a[0] = 0x2e66;
+		t.bt[0] = 0x4900;
+		t.c[0] = 0.0f;
+		MMARef::mma(t.s, t.a.data(), t.bt.data(), t.c.data(), t.d.data());
+		const bool ok = MMARef::float_bits(t.d[0]) == 0x3f7ff000u && h16(0.1f) == 0x2e66 && h16(10.0f) == 0x4900;
+		check(ok, "example 4: 0x2e66 * 0x4900 = 0x3f7ff000");
+		passed += ok;
+	}
+	run1("example 5 (-0 + +0)", h16(0.0f), 0, 1, -0.0f, 0x00000000u);
+	check(MMARef::float_bits(16777216.0f) == 0x4b800000u && MMARef::float_bits(2050.0f) == 0x45002000u, "expected-bit literals");
+	return "\"passed\": " + std::to_string(passed) + ", \"total\": 5";
+}
+
+std::string check_validation()
+{
+	int passed = 0, total = 0;
+	std::vector<uint16_t> a(64), b(64);
+	std::vector<float> c(64), d(64);
+	auto expect = [&](const char* name, const Shape& s, const uint16_t* pa, const uint16_t* pb, const float* pc, const float* pd, Status want) {
+		++total;
+		const Status got = MMARef::validate(s, pa, pb, pc, pd);
+		const bool ok = got == want;
+		check(ok, std::string("validate ") + name + ": want " + MMARef::status_name(want) + " got " + MMARef::status_name(got));
+		passed += ok;
+	};
+	expect("ok", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), d.data(), Status::Ok);
+	expect("m = 0", {0, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), d.data(), Status::BadShape);
+	expect("k = 0", {2, 2, 0, 2, 2, 2, 2}, a.data(), b.data(), c.data(), d.data(), Status::BadShape);
+	expect("lda < k", {2, 2, 3, 2, 3, 2, 2}, a.data(), b.data(), c.data(), d.data(), Status::BadStride);
+	expect("ldd < n", {2, 3, 2, 2, 2, 3, 2}, a.data(), b.data(), c.data(), d.data(), Status::BadStride);
+	expect("D == C, same ld", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), c.data(), Status::Ok);
+	expect("D == C, different ld", {2, 2, 2, 2, 2, 3, 2}, a.data(), b.data(), c.data(), c.data(), Status::BadAlias);
+	expect("D overlaps C by one row", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), c.data() + 2, Status::BadAlias);
+	expect("D just after C", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), c.data() + 4, Status::Ok);
+	expect("D overlaps A", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), reinterpret_cast<float*>(a.data() + 2), Status::BadAlias);
+	expect("D overlaps Bt", {2, 2, 2, 2, 2, 2, 2}, a.data(), b.data(), c.data(), reinterpret_cast<float*>(b.data()), Status::BadAlias);
+	return "\"passed\": " + std::to_string(passed) + ", \"total\": " + std::to_string(total);
+}
+
+enum class Kind { SmallInt, Narrow, Wide };
+
+const uint16_t SPECIALS[] = {0x0000, 0x8000, 0x7c00, 0xfc00, 0x7e00, 0x0001, 0x8001, 0x03ff, 0x0400, 0x7bff, 0xfbff, 0x3c00, 0xbc00};
+
+uint16_t random_fp16(Rng& rng, Kind kind)
+{
+	switch(kind)
+	{
+	case Kind::SmallInt:
+		return h16(float(int(rng.below(17)) - 8));
+	case Kind::Narrow: // exponent field 13..16: magnitudes in [0.25, 4)
+		return uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+	case Kind::Wide:
+		if(rng.below(256) == 0) return SPECIALS[rng.below(sizeof(SPECIALS) / sizeof(SPECIALS[0]))];
+		for(;;)
+		{
+			const uint16_t code = uint16_t(rng.next());
+			if(((code >> 10) & 31) != 31) return code;
+		}
+	}
+	return 0;
+}
+
+float random_c(Rng& rng, Kind kind)
+{
+	switch(kind)
+	{
+	case Kind::SmallInt: return float(int(rng.below(201)) - 100);
+	case Kind::Narrow: return MMARef::fp16_to_fp32(random_fp16(rng, Kind::Narrow)) * 4.0f;
+	case Kind::Wide:
+		for(;;)
+		{
+			const float x = MMARef::bits_float(uint32_t(rng.next()));
+			if(std::isfinite(x)) return x;
+		}
+	}
+	return 0;
+}
+
+const char* kind_name(Kind k)
+{
+	return k == Kind::SmallInt ? "small_int" : k == Kind::Narrow ? "narrow" : "wide";
+}
+
+std::string check_random(Kind kind, uint64_t seed, uint32_t cases)
+{
+	Rng rng{seed};
+	Checksum sum;
+	uint64_t elements = 0, nans = 0, mismatches = 0, order_sensitive = 0, int_mismatch = 0, in_place_mismatch = 0;
+	uint32_t padding_bad = 0;
+	for(uint32_t n_case = 0; n_case < cases; ++n_case)
+	{
+		const uint32_t m = 1 + rng.below(24), n = 1 + rng.below(24), k = 1 + rng.below(kind == Kind::SmallInt ? 64 : 96);
+		Case t = make_case(m, n, k, rng.below(4), rng.below(4), rng.below(4), rng.below(4));
+		for(uint32_t i = 0; i < m; ++i)
+			for(uint32_t q = 0; q < k; ++q) t.a[size_t(i) * t.s.lda + q] = random_fp16(rng, kind);
+		for(uint32_t j = 0; j < n; ++j)
+			for(uint32_t q = 0; q < k; ++q) t.bt[size_t(j) * t.s.ldb + q] = random_fp16(rng, kind);
+		for(uint32_t i = 0; i < m; ++i)
+			for(uint32_t j = 0; j < n; ++j) t.c[size_t(i) * t.s.ldc + j] = random_c(rng, kind);
+
+		check(MMARef::mma(t.s, t.a.data(), t.bt.data(), t.c.data(), t.d.data()) == Status::Ok, "random case status");
+		padding_bad += !padding_intact(t);
+
+		// Oracle: same contract evaluated through binary64.
+		std::vector<float> d2(t.d.size());
+		mma_by_double(t.s, t.a.data(), t.bt.data(), t.c.data(), d2.data());
+		mismatches += MMARef::compare(m, n, d2.data(), t.s.ldd, t.d.data(), t.s.ldd).count;
+
+		// Order sensitivity of the data set.
+		std::vector<float> d3(t.d.size());
+		mma_reversed(t.s, t.a.data(), t.bt.data(), t.c.data(), d3.data());
+		order_sensitive += MMARef::compare(m, n, d3.data(), t.s.ldd, t.d.data(), t.s.ldd).count;
+
+		// In-place D == C gives the same result as a separate D.
+		Case u = t;
+		const Shape s_in_place = {m, n, k, t.s.lda, t.s.ldb, t.s.ldc, t.s.ldc};
+		check(MMARef::mma(s_in_place, u.a.data(), u.bt.data(), u.c.data(), u.c.data()) == Status::Ok, "in-place status");
+		in_place_mismatch += MMARef::compare(m, n, t.d.data(), t.s.ldd, u.c.data(), t.s.ldc).count;
+
+		for(uint32_t i = 0; i < m; ++i)
+			for(uint32_t j = 0; j < n; ++j)
+			{
+				const float x = t.d[size_t(i) * t.s.ldd + j];
+				sum.add(x);
+				++elements;
+				nans += x != x;
+				if(kind == Kind::SmallInt)
+				{
+					// Exact integer oracle: |result| <= 100 + 64*64, far below 2^24, so FP32 holds it exactly.
+					int64_t exact = int64_t(t.c[size_t(i) * t.s.ldc + j]);
+					for(uint32_t q = 0; q < k; ++q)
+						exact += int64_t(MMARef::fp16_to_fp32(t.a[size_t(i) * t.s.lda + q])) * int64_t(MMARef::fp16_to_fp32(t.bt[size_t(j) * t.s.ldb + q]));
+					int_mismatch += MMARef::float_bits(x) != MMARef::float_bits(float(exact));
+				}
+			}
+	}
+	const std::string name = kind_name(kind);
+	check(mismatches == 0, name + ": reference equals the binary64 oracle");
+	check(padding_bad == 0, name + ": D padding untouched");
+	check(in_place_mismatch == 0, name + ": in-place D == C equals separate D");
+	if(kind == Kind::SmallInt)
+	{
+		check(int_mismatch == 0, name + ": reference equals the exact integer sum");
+		check(order_sensitive == 0, name + ": integer data is order independent");
+	}
+	if(kind == Kind::Narrow) check(order_sensitive > 0, name + ": data actually exercises rounding order");
+
+	char hash[32];
+	std::snprintf(hash, sizeof(hash), "0x%016llx", static_cast<unsigned long long>(sum.h));
+	std::string out = "\"seed\": " + std::to_string(seed) + ", \"cases\": " + std::to_string(cases) +
+		", \"elements\": " + std::to_string(elements) + ", \"nan_results\": " + std::to_string(nans) + ", \"mismatch_vs_binary64_oracle\": " + std::to_string(mismatches) +
+		", \"padding_violations\": " + std::to_string(padding_bad) + ", \"in_place_mismatch\": " + std::to_string(in_place_mismatch) +
+		", \"elements_changed_by_reversing_k\": " + std::to_string(order_sensitive) + ", \"checksum\": \"" + hash + "\"";
+	if(kind == Kind::SmallInt) out += ", \"mismatch_vs_exact_integer\": " + std::to_string(int_mismatch);
+	return out;
+}
+
+}
+
+int main(int argc, char** argv)
+{
+	std::ostringstream json;
+	json << "{\n";
+	json << "  \"environment\": {" << check_environment() << "},\n";
+	json << "  \"fp16_decode\": {" << check_decoders() << "},\n";
+	json << "  \"hand_examples\": {" << check_hand_examples() << "},\n";
+	json << "  \"validation\": {" << check_validation() << "},\n";
+	json << "  \"random_small_int\": {" << check_random(Kind::SmallInt, 0x4d322e32ull, 200) << "},\n";
+	json << "  \"random_narrow\": {" << check_random(Kind::Narrow, 0x4e415252ull, 200) << "},\n";
+	json << "  \"random_wide\": {" << check_random(Kind::Wide, 0x57494445ull, 200) << "},\n";
+	json << "  \"failures\": " << failures << "\n}\n";
+
+	std::fputs(json.str().c_str(), stdout);
+	if(argc > 1)
+	{
+		std::ofstream file(argv[1]);
+		file << json.str();
+	}
+	if(failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
+	else std::fprintf(stderr, "all checks passed\n");
+	return failures ? 1 : 0;
+}
