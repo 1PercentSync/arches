@@ -774,9 +774,7 @@ inline static void mma_scratch_test(const TRaXKernelArgs& args)
 		bt[e] = mma_data_half(mma_data_hash(key | 0x80u | e));
 	}
 	const uint32_t s1 = mma_wait(mma(a, bt, nullptr, d1, MSC_M, MSC_N, MSC_K, MSC_K, MSC_K, 0, MSC_N));
-	uint32_t got1[MSC_M * MSC_N];
-	const volatile uint32_t* d1v = reinterpret_cast<const volatile uint32_t*>(d1);
-	for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) got1[e] = d1v[e];
+	const volatile uint32_t* d1v = reinterpret_cast<const volatile uint32_t*>(d1); //only this thread writes its slot's D1
 
 	tm_barrier(); //every partner's A is in the scratchpad
 	uint32_t s2 = ~0u;
@@ -788,7 +786,7 @@ inline static void mma_scratch_test(const TRaXKernelArgs& args)
 		out[1] = s1;
 		out[2] = s2;
 		out[3] = 0xA5000000u | count;
-		for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) out[4 + e] = got1[e];
+		for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) out[4 + e] = d1v[e]; //volatile reads: no memcpy (the kernels have no libc)
 	}
 }
 #endif
