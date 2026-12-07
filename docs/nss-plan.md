@@ -113,18 +113,17 @@
 ## 5. 实施步骤与进度追踪
 
 - [x] **Step 0 · 资料与分支准备**：拉取 Arm NSS 仓库与 LFS 权重/单帧资源到 `/root/references/nss/`；在 `~/arches` 基于 `origin/Milestone_2`（`530fea9`）切出 `nss` 分支；落盘本设计文档。
-- [ ] **Step 1 · 离线导出与黄金参考**（`/root/work/nss/`）：
+- [x] **Step 1 · 离线导出与黄金参考**（`/root/work/nss/`）：
   - 用 `uv` 环境运行 PyTorch 解析 `nss_v1_0_1_high_fp32.pt`（按 Low 档裁剪 KPN 头）与官方 `960×540` / `1920×1080` DDS + push constants；
-  - 跑出官方 `preprocess_torch`、`AutoEncoderV1`、`postprocess_torch` 的逐阶段黄金参考与参考超分图；
-  - 导出二进制权重包、全尺寸回放包（`960×540 -> 1920×1080`）以及一个用于快速联调的小裁剪回放包（如 `128×64 -> 256×128`）。
-- [ ] **Step 2 · NSS Kernel（`PreProcess` + 14 层 MMA `AutoEncoderV1` + `PostProcess`）与 Host 接线**：
-  - 在 `include/` 和 `src/trax-kernel/` 新增 NSS 数据结构、内联 `expf`/软件双线性采样与 NSS Low kernel；
-  - 扩展 `TRaXKernelArgs`、`sim-config.hpp`、`src/arches-v2/main.cpp` 支持加载资产、分配缓冲、导出 NSS 超分图 PNG + raw；
-  - 编译独立 `nss` kernel（同时支持原生 `trax` 与 RISC-V 模拟器）。
+  - 跑出官方 `preprocess_torch`、`AutoEncoderV1`、`postprocess_torch` 的逐阶段黄金参考与参考超分图（FP16 权重 vs FP32 权重 Karis 域 PSNR = 82.54 dB）；
+  - 导出二进制权重包、全尺寸回放包（`960×540 -> 1920×1080`）以及联调裁剪回放包（`128×64 -> 256×128`）。
+- [x] **Step 2 · NSS Kernel（`PreProcess` + 14 层 MMA `AutoEncoderV1` + `PostProcess`）与 Host 接线**：
+  - 新增 `include/nss-v1.hpp`、`include/nss-v1-host.hpp`、`src/trax-kernel/nss.hpp`（无除法按 tap 分块 64-bit `im2col`，`N_TILE=64`，TM 均匀分摊）；
+  - 扩展 `TRaXKernelArgs`、`sim-config.hpp`、`src/arches-v2/main.cpp` 与 `src/trax-kernel/main.cpp`，支持 `nss` / `serial-nss` / `parallel-nss` 与 PNG/raw 导出；
+  - 补齐 ByTM 分组 barrier（`barrier_group` + 按组 `stores_in_flight`）并合并 Andy 的 `origin/Milestone_2`（`a32bfa5` M2.14）。
 - [ ] **Step 3 · 推理正确性验证**：
-  - 原生 `trax`（`mma-ref.hpp`）对比 PyTorch 黄金参考，核对逐层与最终输出图误差（PSNR / 最大误差）；
-  - Arches 模拟器运行小尺寸与全尺寸单帧 `nss`，校验模拟器输出与原生/黄金参考一致，肉眼检查超分 PNG。
-- [ ] **Step 4 · 分组 Barrier 与串行 / 并行对照**：
-  - 在 `UnitThreadScheduler` / `Simulator` 补 ByTM 分组 barrier（含按组 `stores_in_flight`）；
-  - 实现 `serial-nss` 与 `parallel-nss`（ByTM 50/50，ping-pong 多帧），校验输出与指标；
-  - 运行全尺寸 `960×540 -> 1920×1080`（PT + NSS）串行 vs 并行两组正式对照实验并整理结果。
+  - [x] 原生 `trax`（`mma-ref.hpp`）全尺寸 `960×540 -> 1920×1080` 验证通过（722 ms，`PreProcess` MAE 0.00002，`AutoEncoderV1` MAE 0.00020~0.00047，清晰度较双线性提升 ~3×）；
+  - [ ] Arches 模拟器单帧 `nss` 验证（`128×64` 与全尺寸 `960×540`），核对与原生输出一致。
+- [ ] **Step 4 · 串行 / 并行对照实验**：
+  - [ ] 先在 `128×64 -> 256×128` 验证 `serial-nss` 与 `parallel-nss`（ByTM 50/50，ping-pong）输出一致且分组 barrier 正常；
+  - [ ] 运行全尺寸 `960×540 -> 1920×1080`（PT + NSS）串行 vs 并行两组正式对照实验并整理结果。
