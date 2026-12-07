@@ -26,15 +26,14 @@ arches 在本机从源码构建，用课堂数据集渲染出一帧，统计落�
 - 每 TM 一个单元池，数量和吞吐是参数。
 - 用它重跑 M1 的实验。
 
-## M3 · RR 形状的网络
+## M3 · 真实开源 AI 超分网络（Arm NSS v1）
 
-把 denoiser 换成按 DLSS RR 结构搭的网络，在对齐真实环境的配置上跑，让结论能对应到真实的东西。权重随机，不出图。
+> 调整说明：期末前性能与工期不足以完整实现 DLSS RR（原计划 preset E + guide buffer + HKPN），因此将 M3 的 AI 负载切换为开源的 **Arm Neural Super Sampling (NSS) v1（Low 档）**，加载真实预训练权重并产出可验证的 1080p 超分图，详见 `docs/nss-plan.md`。
 
-- 对齐当年的环境：RTX 4070 Ti Super，1080p DLAA。能否跑动由 M0 的吞吐决定。
-- 网络 preset 对齐 E。输入接 PT 写的 guide buffer。hkpn 输出 stage 要做。
-- 可选项：exposure、相机运动、preset F。
-- 用 d4r 的实测耗时表校验各 stage 的耗时形状。
-- 用它重跑前面的实验。
+- PT 侧与超分分辨率严格对应：PT 渲染 `960×540`（多弹射 Sponza），NSS 2× 放大至 `1920×1080`（神经网络半分辨率 `480×272`，14 层 3×3 卷积全部跑在 `UnitMMA` 上）。
+- 不改 PT kernel 额外输出 aux texture；NSS 侧直接载入 Arm 官方推理示例的单帧输入资源做多帧回放，设备端完整执行 `PreProcess + AutoEncoderV1 + PostProcess`（仅离线预计算 32 KB `disocclusion_mask_lq` 绕开原子写）。
+- 对照范围精简为贴近现实 GPU Async Compute 的两组：**串行（`serial-nss`）** vs **并行 ping-pong（`parallel-nss`，ByTM 50/50 + 分组 barrier）**，不做分区比例扫参。
+- 后续待 M2.7 TM scratchpad + `tm_barrier()` 落地后，直接将 NSS 卷积内核切换为 scratchpad 协作版重跑正式全尺寸对照（现有 mem-to-mem 数据保留作基线参考）。
 
 ## M4 · 探索
 

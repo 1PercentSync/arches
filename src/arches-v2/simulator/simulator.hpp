@@ -28,6 +28,7 @@ public:
 	//Stores are fire-and-forget: the issuing TP may halt while the store is still queued in a cache or the crossbar,
 	//none of which count as executing. Track them separately so the simulation does not end before they reach DRAM.
 	std::atomic_uint stores_in_flight{0};
+	std::atomic_uint group_stores_in_flight[2]{{0}, {0}};
 	cycles_t current_cycle{0};
 	struct ParallelIssueCycles
 	{
@@ -44,7 +45,9 @@ public:
     uint32_t boundary_active{0};
     cycles_t boundary_ready_cycle{0};
     void service_barrier_observer();
-    std::vector<std::pair<uint64_t,uint64_t>> rr_scalar_uncached_ranges;
+    //Memory a TP writes and the matrix unit then reads (M2.6b). TP stores here are acknowledged and drop stale
+    //cache copies on their way to DRAM; a thread's mma waits for its own acknowledgements (UnitTP).
+    std::vector<std::pair<uint64_t,uint64_t>> mma_ordered_ranges;
     static bool contains(const std::vector<std::pair<uint64_t,uint64_t>>& ranges, uint64_t addr)
     { for(const auto& r:ranges) if(addr>=r.first && addr<r.second) return true; return false; }
 

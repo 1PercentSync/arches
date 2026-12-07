@@ -6,8 +6,11 @@
 #include "trax-kernel/include.hpp"
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
-#include "rr-e-host.hpp"
+#include "units/unit-mma.hpp"
+#include "nss-v1-host.hpp"
 #include "m1-metrics.hpp"
+#include "mma-desc.hpp"
+#include "units/unit-scratchpad.hpp"
 
 #include <bit>
 #include <filesystem>
@@ -112,12 +115,49 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 		req.vaddr = Units::UnitThreadScheduler::BARRIER_ADDRESS;
 		return req;
 	}),
+	InstructionInfo(0x5, "barrier_group", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
+	{
+		//ByTM group barrier: synchronizes only this TM's group and drains this group's in-flight stores.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::BARRIER;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::GROUP_BARRIER_ADDRESS;
+		return req;
+	}),
+	InstructionInfo(0x6, "tm_barrier", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
+	{
+		//M2.7c TM barrier (docs/m2-scratchpad.md): released once every thread of this TM has issued one; rd gets
+		//this TM's count of completed tm_barriers. Like barrier, the TP issues it only after the thread's
+		//scratchpad stores are acknowledged, so it orders the TM scratchpad between the TM's threads.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::BARRIER;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::TM_BARRIER_ADDRESS;
+		return req;
+	}),
 };
 
 const static InstructionInfo isa_custom0_funct3[8] =
 {
 	InstructionInfo(0x0, META_DECL{return isa_custom0_000_imm[instr.u.imm_31_12 >> 3]; }),
-	InstructionInfo(0x1, IMPL_NONE),
+	InstructionInfo(0x1, "mma", InstrType::CUSTOM8, Encoding::I, RegFile::INT, MEM_REQ_DECL
+	{
+		//Matrix multiply-accumulate (M2). The descriptor is read from x[rs1] .. x[rs1+5] at issue and
+		//travels in the request payload; rd receives the matrix unit's completion status (include/mma-desc.hpp).
+		_assert(instr.i.rs1 + MMADesc::REGISTERS <= 32);
+		uint64_t regs[MMADesc::REGISTERS];
+		for(uint i = 0; i < MMADesc::REGISTERS; ++i)
+			regs[i] = unit->int_regs->registers[instr.i.rs1 + i].u64;
+
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::MMA;
+		req.size = MMADesc::PAYLOAD_BYTES;
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = MMADesc::to_payload(MMADesc::from_registers(regs), req.data);
+		return req;
+	}),
 	InstructionInfo(0x2, IMPL_NONE),
 	InstructionInfo(0x3, IMPL_NONE),
 	InstructionInfo(0x4, IMPL_NONE),
@@ -241,29 +281,61 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	std::string cache_folder = datasets_folder + "cache/";
 
 	TRaXKernelArgs args{};
-    const auto workload=sim_config.get_string("workload");
+	const auto workload = sim_config.get_string("workload");
 
-    if(workload=="rr-e-core") {
-        RREHost data(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
-        args.rr=data.args;
-        if(heap_address+data.storage_bytes+65536 >= (256ull<<20)) throw std::invalid_argument("RR buffers exceed simulator readback address window");
-        args.rr.weights=write_vector(drams,xbar,256,data.weights,heap_address);
-        args.rr.features=write_vector(drams,xbar,256,data.features,heap_address);
-        args.rr.arena=write_vector(drams,xbar,256,data.arena,heap_address);
-        args.rr.scratch=write_vector(drams,xbar,256,data.scratch,heap_address);
-        args.rr.surfaces=write_vector(drams,xbar,256,data.surfaces,heap_address);
-        args.rr.completed=write_vector(drams,xbar,256,data.completed,heap_address);
-        paddr_t address=TRAX_KERNEL_ARGS_ADDRESS;
-        write_array(drams,xbar,256,reinterpret_cast<const uint8_t*>(&args),sizeof(args),address);
-        return args;
-    }
+	const bool run_nss = workload == "nss";
+	const bool run_serial_nss = workload == "serial-nss";
+	const bool run_parallel_nss = workload == "parallel-nss";
+	const bool any_nss = run_nss || run_serial_nss || run_parallel_nss;
+	const uint64_t nss_readback_limit = 512ull << 20;
+
+	auto upload_nss_to_dram = [&](bool double_output)
+	{
+		const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
+		const bool nss_scratch = sim_config.get_int("nss-scratch") != 0;
+		const uint32_t ws_slots = nss_scratch ? 0u : (num_tms * num_tps * num_threads);
+		auto upload_bytes = [&](const void* src, size_t bytes, size_t align) -> void* {
+			return write_array(drams, xbar, align, reinterpret_cast<const uint8_t*>(src), bytes, heap_address);
+		};
+		auto alloc_zero = [&](size_t bytes, size_t align) -> void* {
+			heap_address = align_to(align, heap_address);
+			void* ptr = reinterpret_cast<void*>(heap_address);
+			// Zero-initialize in chunks via DRAM direct_write
+			std::vector<uint8_t> zeros(std::min<size_t>(bytes, 1u << 20), 0);
+			size_t rem = bytes;
+			paddr_t cur = heap_address;
+			while(rem > 0)
+			{
+				const size_t n = std::min(rem, zeros.size());
+				write_array(drams, xbar, 1, zeros.data(), n, cur);
+				rem -= n;
+			}
+			heap_address = cur;
+			return ptr;
+		};
+		NssV1Host::build_args(args.nss, assets, ws_slots, double_output, upload_bytes, alloc_zero);
+		if(heap_address > nss_readback_limit)
+			throw std::invalid_argument("NSS buffers exceed the 512 MiB simulator readback window");
+		printf("NSS v1 Low loaded: %ux%u -> %ux%u (NN %ux%u), heap_end=%.2f MiB\n",
+			args.nss.in_w, args.nss.in_h, args.nss.out_w, args.nss.out_h,
+			args.nss.pad_w, args.nss.pad_h, double(heap_address) / (1024.0 * 1024.0));
+	};
+
+	if(run_nss)
+	{
+		args.parallel_layout = {num_tms, num_tps, num_threads, ParallelSplit::ByTM, 0u};
+		upload_nss_to_dram(false);
+		paddr_t address = TRAX_KERNEL_ARGS_ADDRESS;
+		write_array(drams, xbar, 256, reinterpret_cast<const uint8_t*>(&args), sizeof(args), address);
+		return args;
+	}
 
 	const bool role_test = workload == "parallel-role-test";
 	const bool work_test = workload == "parallel-work-test";
 	const bool parallel = workload == "parallel";
 	const int width = sim_config.get_int("framebuffer-width");
 	const int height = sim_config.get_int("framebuffer-height");
-	if((role_test || work_test || parallel) && (width <= 0 || height <= 0 || uint64_t(width) * height > (256ull << 20) / sizeof(uint32_t)))
+	if((role_test || work_test || parallel || run_parallel_nss) && (width <= 0 || height <= 0 || uint64_t(width) * height > (256ull << 20) / sizeof(uint32_t)))
 		throw std::invalid_argument("Invalid framebuffer dimensions for parallel workload");
 	if(parallel && (width % 4 || height % 8))
 		throw std::invalid_argument("Parallel PT framebuffer width must be a multiple of 4 and height a multiple of 8");
@@ -297,10 +369,14 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	args.serial_frames = static_cast<uint32_t>(sim_config.get_int("serial-frames"));
 	args.serial_pt_only = static_cast<uint32_t>(sim_config.get_int("serial-pt-only"));
 	args.serial_buffers = static_cast<uint32_t>(sim_config.get_int("serial-buffers"));
-	if(parallel)
+	if(parallel || run_parallel_nss)
 	{
 		args.parallel_layout = make_parallel_layout(sim_config, num_tms, num_tps, num_threads);
 		args.parallel_frames = static_cast<uint32_t>(sim_config.get_int("parallel-frames"));
+	}
+	else if(run_serial_nss)
+	{
+		args.parallel_layout = {num_tms, num_tps, num_threads, ParallelSplit::ByTM, num_tms};
 	}
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
@@ -357,6 +433,17 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 		mesh.materials[i].albedo_texture.texels = nullptr;  // to not free device memory textures
 
+	if(run_serial_nss || run_parallel_nss)
+	{
+		heap_address = align_to(page_size, heap_address);
+		args.parallel_framebuffer_alt = reinterpret_cast<uint32_t*>(heap_address);
+		heap_address += uint64_t(args.framebuffer_size) * sizeof(uint32_t);
+		upload_nss_to_dram(true);
+		size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
+		write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp);
+		return args;
+	}
+
 	const bool double_buffered = parallel || (workload == "pt" && args.serial_buffers == 2);
 	uint64_t den_values = 0;
 	if(double_buffered)
@@ -386,6 +473,21 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 		heap_address = align_to(page_size, heap_address);
 		args.parallel_den_output_alt = reinterpret_cast<float*>(heap_address);
 		heap_address += den_values * sizeof(float);
+	}
+
+	//M2.6c: buffers of the -mma denoiser kernels, after everything else so that no existing buffer moves
+	if(args.den_mma)
+	{
+		std::vector<uint16_t> den_weights_h;
+		generate_denoiser_mma_weights(den_weights, den_weights_h);
+		args.den_weights_h = write_vector(drams, xbar, 256, den_weights_h, heap_address);
+		args.den_zero = write_vector(drams, xbar, 256, std::vector<float>(64 * 32, 0.0f), heap_address);
+		heap_address = align_to(256, heap_address);
+		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
+		args.den_workspace = reinterpret_cast<uint8_t*>(heap_address);
+		heap_address += denoiser_window_count(args) * args.den_workspace_stride;
+		if(heap_address > (256ull << 20))
+			throw std::invalid_argument("Denoiser mma buffers exceed the readback window");
 	}
 
 	size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
@@ -657,7 +759,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(thread_limit) max_threads_per_tp = std::min(max_threads_per_tp, static_cast<uint>(thread_limit));
 
 	const auto workload = sim_config.get_string("workload");
-	const bool run_rr = workload == "rr-e-core";
+	const bool run_nss = workload == "nss";
+	const bool run_serial_nss = workload == "serial-nss";
+	const bool run_parallel_nss = workload == "parallel-nss";
+	const bool any_nss = run_nss || run_serial_nss || run_parallel_nss;
 	const bool run_role_test = workload == "parallel-role-test";
 	const bool run_work_test = workload == "parallel-work-test";
 	const bool run_parallel_test = run_role_test || run_work_test;
@@ -673,11 +778,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		else if(stack_size < required_stack)
 			throw std::invalid_argument("Parallel denoiser needs --stack-size of at least " + std::to_string(required_stack));
 	}
-    if(run_rr){
-        int tms=sim_config.get_int("rr-sim-tms"),tps=sim_config.get_int("rr-sim-tps");
-        if(tms<0||tms>int(num_tms)||tps<0||tps>int(num_tps)||(tps && tps%16))throw std::invalid_argument("RR debug topology requires tms within preset and tps a multiple of 16 within preset");
-        if(tms)num_tms=uint32_t(tms);if(tps)num_tps=uint32_t(tps);
-    }
 
 	ELF elf(sim_config.get_string("kernel-path"));
 
@@ -689,6 +789,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM5] = "BARRIER";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM6] = "MARKWORK";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM7] = "TRACERAY";
+	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM8] = "MMA";
 	ISA::RISCV::isa[ISA::RISCV::CUSTOM_OPCODE0] = ISA::RISCV::TRaX::custom0;
 
 	uint num_sfus = static_cast<uint>(ISA::RISCV::InstrType::NUM_TYPES) * num_tms;
@@ -699,6 +800,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	std::vector<Units::UnitThreadScheduler*> thread_schedulers;
 	std::vector<UnitRTCore*> rtcs;
 	std::vector<Units::UnitTexture*> tus;
+	std::vector<Units::UnitMMA*> mmas;
 	std::vector<UnitL1Cache*> l1ds;
 	std::vector<std::vector<Units::UnitBase*>> unit_tables; unit_tables.reserve(num_tms);
 	std::vector<std::vector<Units::UnitSFU*>> sfu_lists; sfu_lists.reserve(num_tms);
@@ -728,8 +830,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	simulator.register_unit(&xbar);
 	simulator.new_unit_group();
 
+	const uint64_t readback_bytes = any_nss ? (512ull << 20) : (256ull << 20);
 	std::vector<uint8_t> vec_mem;
-	vec_mem.resize(256 << 20);
+	vec_mem.resize(readback_bytes);
 
     const paddr_t elf_end = elf.load(vec_mem.data());
     paddr_t heap_address = elf_end;
@@ -774,7 +877,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, num_tms, num_tps, num_threads);
 	heap_address = align_to(partition_stride, heap_address);
 
-	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
+	for(uint64_t addr = 0; addr < readback_bytes; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
 	//bool warm_l2 = false;
@@ -804,6 +907,41 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("RT core rays: %u per TM\n", rtc_config.max_rays);
 #endif
 
+	Units::UnitMMA::Configuration mma_config;
+	mma_config.num_clients = num_tps;
+	if(sim_config.get_int("mma-latency") < 1) throw std::invalid_argument("mma-latency must be at least 1");
+	mma_config.latency = sim_config.get_int("mma-latency");
+	mma_config.max_m = sim_config.get_int("mma-max-m");
+	mma_config.max_n = sim_config.get_int("mma-max-n");
+	mma_config.max_k = sim_config.get_int("mma-max-k");
+	if(sim_config.get_int("mma-macs-per-cycle") < 1) throw std::invalid_argument("mma-macs-per-cycle must be at least 1");
+	mma_config.macs_per_cycle = sim_config.get_int("mma-macs-per-cycle");
+	mma_config.write_ack = sim_config.get_int("mma-write-ack") != 0;
+	if(sim_config.get_int("mma-engines") < 1 || sim_config.get_int("mma-engines") > 255) throw std::invalid_argument("mma-engines must be in [1, 255]");
+	mma_config.engines = sim_config.get_int("mma-engines");
+	//The matrix unit reads and writes through the last L1 port. TPs use ports [0, num_tps), the texture unit
+	//num_tps + 1 and the RT core num_tps + i * (num_tps / banks); make sure it collides with none of them.
+	mma_config.cache_port = l1d_config.num_ports - 1;
+	if(mma_config.cache_port < num_tps || mma_config.cache_port == num_tps + 1)
+		throw std::runtime_error("No free L1 port for the matrix unit");
+#if TRAX_USE_RT_CORE
+	for(uint i = 0; i < rtc_config.num_cache_ports; ++i)
+		if(mma_config.cache_port == num_tps + i * (num_tps / l1d_config.num_banks))
+			throw std::runtime_error("The matrix unit's L1 port collides with the RT core");
+#endif
+
+	//M2.7 TM scratchpad (docs/m2-scratchpad.md): one per TM, ports [0, num_tps) for its TPs and num_tps for the matrix unit.
+	Units::UnitScratchpad::Configuration scratch_config;
+	scratch_config.num_ports = num_tps + 1;
+	if(sim_config.get_int("scratch-bytes") < int(Scratchpad::BYTES) || sim_config.get_int("scratch-bytes") % 32)
+		throw std::invalid_argument("scratch-bytes must be a multiple of 32 and at least " + std::to_string(Scratchpad::BYTES));
+	scratch_config.bytes = uint64_t(sim_config.get_int("scratch-bytes"));
+	if(sim_config.get_int("scratch-latency") < 1 || sim_config.get_int("scratch-banks") < 1)
+		throw std::invalid_argument("scratch-latency and scratch-banks must be at least 1");
+	scratch_config.latency = sim_config.get_int("scratch-latency");
+	scratch_config.banks = sim_config.get_int("scratch-banks");
+	std::vector<Units::UnitScratchpad*> scratchpads;
+
 	for(uint tm_index = 0; tm_index < num_tms; ++tm_index)
 	{
 		std::vector<Units::UnitBase*> unit_table((uint)ISA::RISCV::InstrType::NUM_TYPES, nullptr);
@@ -817,7 +955,11 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		unit_table[(uint)ISA::RISCV::InstrType::LOAD] = l1ds.back();
 		unit_table[(uint)ISA::RISCV::InstrType::STORE] = l1ds.back();
 
-		thread_schedulers.push_back(_new  Units::UnitThreadScheduler(num_tps, num_threads, num_tms, tm_index, &atomic_regs, 32));
+		const uint pt_tms = run_parallel_nss ? kernel_args.parallel_layout.pt_units : num_tms;
+		const uint8_t tm_store_group = (run_parallel_nss && tm_index >= pt_tms) ? 1u : 0u;
+		const uint tm_group_tms = run_parallel_nss ? (tm_store_group ? (num_tms - pt_tms) : pt_tms) : num_tms;
+
+		thread_schedulers.push_back(_new  Units::UnitThreadScheduler(num_tps, num_threads, num_tms, tm_index, &atomic_regs, 32, tm_group_tms, tm_store_group));
 		simulator.register_unit(thread_schedulers.back());
 		mem_list.push_back(thread_schedulers.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM0] = thread_schedulers.back();
@@ -866,8 +1008,27 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		mem_list.push_back(tus.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
+		//M2.7b: the TM scratchpad. TPs reach it by address (UnitTP), not through the unit table; it is in mem_list so
+		//the TPs collect its returns. It serves nothing until a kernel touches the window, so timing is unchanged otherwise.
+		scratchpads.push_back(_new Units::UnitScratchpad(scratch_config));
+		simulator.register_unit(scratchpads.back());
+		mem_list.push_back(scratchpads.back());
+
+		//M2 matrix unit: reads A, Bt, C and writes D through its own L1 port, or through its own scratchpad port
+		//(num_tps) for operands in the scratchpad window (M2.7d). It issues nothing while no mma is in flight, so
+		//kernels without mma should see no timing change.
+		mma_config.cache = l1ds.back();
+		mma_config.store_group = tm_store_group;
+		mma_config.scratchpad = scratchpads.back();
+		mma_config.scratch_port = num_tps;
+		mma_config.scratch_bytes = scratch_config.bytes;
+		mmas.push_back(_new Units::UnitMMA(mma_config));
+		simulator.register_unit(mmas.back());
+		mem_list.push_back(mmas.back());
+		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM8] = mmas.back();
+
 	#if TRAX_USE_RT_CORE
-		if(!run_rr && !run_parallel_test)
+		if(!run_nss && !run_parallel_test)
 		{
 			rtc_config.num_clients = num_tps;
 			rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
@@ -889,11 +1050,16 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 		Units::UnitTP::Configuration tp_config;
 		tp_config.tm_index = tm_index;
-		tp_config.stack_size = run_rr ? 4096 : stack_size;
+		tp_config.stack_size = stack_size;
 		tp_config.cheat_memory = vec_mem.data();
 		tp_config.unique_mems = &mem_lists.back();
 		tp_config.unique_sfus = &sfu_lists.back();
 		tp_config.num_threads = num_threads;
+		tp_config.mma_descriptor_check = sim_config.get_int("mma-descriptor-check") != 0;
+		tp_config.mma_store_fence = sim_config.get_int("mma-store-fence") != 0;
+		tp_config.store_group = tm_store_group;
+		tp_config.scratchpad = scratchpads.back();
+		tp_config.scratch_bytes = scratch_config.bytes;
 		for(uint tp_index = 0; tp_index < num_tps; ++tp_index)
 		{
 			tp_config.tp_index = tp_index;
@@ -929,27 +1095,17 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_dram_bandwidth = 32 * core_clock * num_partitions;
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
-    uint32_t rr_boundaries=0; uint64_t rr_maintenance=0;
-    if(run_rr) {
-        const auto&a=kernel_args.rr;
-        uint64_t scalar_values=0;
-        for(uint32_t i=a.first_stage;i<a.first_stage+a.stages;++i)
-            scalar_values=std::max(scalar_values,uint64_t(RRE::workspace(a.stage[i].channels,a.stage[i].next_channels))*RRE::windows(a,i));
-        simulator.rr_scalar_uncached_ranges.emplace_back((uint64_t)a.scratch,(uint64_t)a.scratch+4*scalar_values);
-        simulator.barrier_observer=[&](uint32_t generation)->cycles_t {
-            if(generation>(kernel_args.rr.numeric_probe?1u:2*kernel_args.rr.stages+(kernel_args.rr.reset_output && kernel_args.rr.first_stage+kernel_args.rr.stages==11 && !kernel_args.rr.window_limit)))throw std::runtime_error("unexpected RR stage boundary");
-            ++rr_boundaries;const auto&r=kernel_args.rr;uint64_t cost=0;
-            auto invalidate=[&](paddr_t begin,uint64_t bytes){
-                for(auto*cache:l1ds)cache->invalidate_range(begin,bytes);
-                for(paddr_t addr=begin;addr<begin+bytes;){uint64_t n=std::min<uint64_t>(begin+bytes-addr,partition_stride-addr%partition_stride);
-                    l2s[xbar.get_partition(addr)]->invalidate_range(xbar.strip_partition_bits(addr),n);addr+=n;}
-                cost+=(bytes+(begin%CACHE_SECTOR_SIZE)+CACHE_SECTOR_SIZE-1)/CACHE_SECTOR_SIZE;
-            };
-            invalidate((paddr_t)r.arena,70ull*r.padded_width*r.padded_height);
-            invalidate((paddr_t)r.surfaces,58ull*r.surface_stride);
-            rr_maintenance+=cost;return cost;
-        };
-    }
+	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence). The framebuffer only for mma-fence-test.
+	if(kernel_args.den_workspace) //M2.6c: TPs write each window's FP16 keys here and the matrix unit reads them
+		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.den_workspace,
+			(uint64_t)kernel_args.den_workspace + denoiser_window_count(kernel_args) * kernel_args.den_workspace_stride);
+	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
+		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
+			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);
+	if(run_parallel_nss)
+		simulator.track_parallel_issue = true;
+	if(sim_config.get_int("mma-ordered-framebuffer"))
+		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.framebuffer, (uint64_t)kernel_args.framebuffer + uint64_t(kernel_args.framebuffer_size) * sizeof(uint32_t));
 
 	struct CacheCounts
 	{
@@ -1256,6 +1412,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		printf("                            \n");
 		printf("Cycle: %lld                 \n", simulator.current_cycle);
 		printf("Threads Launched: %d        \n", atomic_regs.iregs[0]);
+		if(any_nss)
+		{
+			uint64_t mma_reqs = 0;
+			for(const auto* m : mmas) mma_reqs += m->log.requests;
+			printf("NSS Barriers: global=%u group=%u | MMA reqs: %llu\n",
+				atomic_regs.iregs[2], atomic_regs.iregs[4], (unsigned long long)mma_reqs);
+		}
 		printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 		printf("                            \n");
 		printf("DRAM Read: %8.1f GB/s  (%.2f%%)\n", (float)dram_delta_log.bytes_read / delta_ns, 100.0f * dram_delta_log.bytes_read / delta / peak_dram_bandwidth);
@@ -1287,7 +1450,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(run_parallel && parallel_rounds != kernel_args.parallel_frames + 1u)
 		throw std::runtime_error("Parallel workload requires the riscv/parallel ELF and frames + 1 rounds");
 
-	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
+	for(uint64_t addr = 0; addr < readback_bytes; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
 	if(run_role_test)
@@ -1362,6 +1525,65 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		}
 	}
 
+	{
+		//M2.7c: tm_barriers are counted per TM (TMs use them independently), apart from the barriers above.
+		uint64_t tm_barriers = 0, tm_wait_cycles = 0;
+		for(auto* scheduler : thread_schedulers)
+		{
+			tm_barriers += scheduler->log.tm_barriers;
+			tm_wait_cycles += scheduler->log.tm_barrier_wait_cycles;
+		}
+		if(tm_barriers > 0)
+		{
+			print_header("TM Barrier");
+			printf("TM barriers: %llu (summed over TMs), wait cycles %.0f per tm_barrier (first local arrival to release)\n",
+				(unsigned long long)tm_barriers, (double)tm_wait_cycles / tm_barriers);
+			printf("Barrier store-acknowledgement wait stall cycles: %llu\n", (unsigned long long)tp_log.barrier_store_wait_stalls);
+		}
+	}
+
+	{
+		Units::UnitMMA::Log mma_log;
+		for(auto* mma : mmas) mma_log.accumulate(mma->log);
+		if(mma_log.requests > 0)
+		{
+			print_header("MMA Unit");
+			printf("MMA requests: %llu\n", (unsigned long long)mma_log.requests);
+			printf("MMA statuses: ok %llu, bad-shape %llu, bad-stride %llu, bad-alias %llu, too-large %llu, bad-address %llu\n",
+				(unsigned long long)mma_log.statuses[0], (unsigned long long)mma_log.statuses[1], (unsigned long long)mma_log.statuses[2],
+				(unsigned long long)mma_log.statuses[3], (unsigned long long)mma_log.statuses[4], (unsigned long long)mma_log.statuses[5]);
+			printf("MMA traffic: sector loads %llu, stores %llu (%llu bytes), multiply-adds %llu\n",
+				(unsigned long long)mma_log.sector_loads, (unsigned long long)mma_log.sector_stores, (unsigned long long)mma_log.store_bytes, (unsigned long long)mma_log.macs);
+			printf("MMA scratchpad traffic: sector loads %llu, stores %llu\n", (unsigned long long)mma_log.scratch_loads, (unsigned long long)mma_log.scratch_stores);
+			printf("MMA engine cycles (summed over TMs): fetch %llu, compute %llu, store %llu, ack wait %llu\n",
+				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles, (unsigned long long)mma_log.ack_cycles);
+			printf("MMA engines: %u per TM, busy engine-cycles %llu, at most %llu busy in one TM\n", mma_config.engines,
+				(unsigned long long)mma_log.busy_engine_cycles, (unsigned long long)mma_log.max_busy_engines);
+			//TP side: issue slots lost by mma waiting for descriptor registers, and by instructions waiting for an
+			//mma's status register (mma_wait). Both count only cycles in which the TP picked that thread.
+			printf("MMA descriptor-register stall cycles: %llu\n", (unsigned long long)tp_log.mma_descriptor_stalls);
+			printf("MMA status wait stall cycles: %llu\n", (unsigned long long)tp_log._data_stall_counters[(uint)ISA::RISCV::InstrType::CUSTOM8]);
+			printf("MMA ordered stores: %llu, store-fence stall cycles: %llu\n",
+				(unsigned long long)tp_log.mma_ordered_stores, (unsigned long long)tp_log.mma_store_fence_stalls);
+		}
+	}
+
+	{
+		Units::UnitScratchpad::Log scratch_log;
+		for(auto* scratchpad : scratchpads) scratch_log.accumulate(scratchpad->log);
+		if(scratch_log.loads + scratch_log.stores > 0)
+		{
+			print_header("Scratchpad");
+			printf("Scratchpad: %llu bytes per TM, latency %u, %u banks\n", (unsigned long long)scratch_config.bytes, scratch_config.latency, scratch_config.banks);
+			printf("Scratchpad requests: loads %llu (%llu bytes), stores %llu (%llu bytes)\n",
+				(unsigned long long)scratch_log.loads, (unsigned long long)scratch_log.bytes_read,
+				(unsigned long long)scratch_log.stores, (unsigned long long)scratch_log.bytes_written);
+			printf("Scratchpad bank conflicts: %llu, busy cycles (summed over TMs): %llu\n",
+				(unsigned long long)scratch_log.bank_conflicts, (unsigned long long)scratch_log.busy_cycles);
+			printf("Scratchpad TP accesses: loads %llu, stores %llu\n", (unsigned long long)tp_log.scratch_loads, (unsigned long long)tp_log.scratch_stores);
+		}
+	}
+
     if(metrics_enabled)
     {
         std::ostringstream json;
@@ -1375,24 +1597,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
         }
     }
 
-    bool rr_ok = true;
-    if(run_rr) {
-        RREHost reference(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
-        auto actual=kernel_args.rr;
-        actual.arena=reinterpret_cast<uint8_t*>(vec_mem.data()+(uintptr_t)actual.arena);
-        actual.surfaces=reinterpret_cast<uint16_t*>(vec_mem.data()+(uintptr_t)actual.surfaces);
-        actual.completed=reinterpret_cast<uint32_t*>(vec_mem.data()+(uintptr_t)actual.completed);
-        reference.run();
-        bool exact=std::equal(reference.arena.begin(),reference.arena.end(),actual.arena);
-        if(!exact){unsigned shown=0;for(size_t i=0;i<reference.arena.size() && shown<8;++i)if(reference.arena[i]!=actual.arena[i]){std::cout<<"RR mismatch byte "<<i<<" expected="<<unsigned(reference.arena[i])<<" actual="<<unsigned(actual.arena[i])<<"\n";++shown;}}
-        rr_ok=exact && reference.validate(actual) && rr_boundaries==(actual.numeric_probe?1u:2*actual.stages+(actual.reset_output && actual.first_stage+actual.stages==11 && !actual.window_limit));
-        reference.report(std::cout,actual,frame_cycles,exact?"native-match":"native-mismatch");
-        std::cout<<"RR native token reference: "<<(exact?"PASS":"FAIL")<<"; boundaries="<<rr_boundaries<<"; maintenance="<<rr_maintenance<<"\n";
-        if(!sim_config.get_string("rr-output").empty()){
-            std::ofstream out(sim_config.get_string("rr-output"));if(!out)throw std::runtime_error("cannot write RR report");reference.report(out,actual,frame_cycles,exact?"native-match":"native-mismatch");
-        }
-    }
-
 	float total_energy = total_power * frame_time;
 
 	print_header("Performance Summary");
@@ -1400,31 +1604,69 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else if(!run_rr && !run_parallel_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(!run_parallel_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else if(!run_rr && !run_parallel_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(!run_parallel_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 	printf("Simulation time: %.0f s\n", simulation_time);
 	printf("MSIPS: %.2f\n", simulator.current_cycle * tps.size() / simulation_time / 1'000'000.0);
 
-	if(!run_rr)
+	if(run_parallel_nss)
+	{
+		print_header("Parallel NSS Issue");
+		printf("PT issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.pt);
+		printf("NSS issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.denoiser);
+		printf("Overlap issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.overlap);
+	}
+
+	if(!run_nss)
 	{
 		stbi_flip_vertically_on_write(true);
-        const auto* last_pt = run_parallel
+        const auto* last_pt = (run_parallel || run_parallel_nss)
             ? m1_framebuffer(kernel_args, kernel_args.parallel_frames - 1u, 2)
-            : serial_stats ? m1_framebuffer(kernel_args, kernel_args.serial_frames - 1u, kernel_args.serial_buffers)
-                           : kernel_args.framebuffer;
+            : (serial_stats || run_serial_nss)
+                ? m1_framebuffer(kernel_args, kernel_args.serial_frames - 1u, run_serial_nss ? 2u : kernel_args.serial_buffers)
+                : kernel_args.framebuffer;
 		const auto* framebuffer = vec_mem.data() + reinterpret_cast<uintptr_t>(last_pt);
 		stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0);
 		if(run_work_test)
 			stbi_write_png("parallel-windows-out.png", (int)(kernel_args.den_width / 8), (int)(kernel_args.den_height / 8),
 				4, framebuffer + size_t(kernel_args.framebuffer_size) * sizeof(uint32_t), 0);
+	}
+	if(any_nss)
+	{
+		const uint32_t last_nss_slot = run_nss ? 0u
+			: run_serial_nss ? ((kernel_args.serial_frames - 1u) & 1u)
+			                 : ((kernel_args.parallel_frames - 1u) & 1u);
+		const auto* out_rgb16 = reinterpret_cast<const uint16_t*>(
+			vec_mem.data() + reinterpret_cast<uintptr_t>(kernel_args.nss.out_colour[last_nss_slot]));
+		const auto rgba = NssV1Host::linear_fp16_to_srgb_rgba8(
+			out_rgb16, kernel_args.nss.out_w, kernel_args.nss.out_h, kernel_args.nss.exposure);
+		stbi_flip_vertically_on_write(false);
+		const auto out_png = sim_config.get_string("nss-output");
+		stbi_write_png(out_png.c_str(), int(kernel_args.nss.out_w), int(kernel_args.nss.out_h), 4, rgba.data(), 0);
+		printf("Wrote NSS output: %s (%ux%u)\n", out_png.c_str(), kernel_args.nss.out_w, kernel_args.nss.out_h);
+		const auto dump_dir = sim_config.get_string("nss-dump-dir");
+		if(!dump_dir.empty())
+		{
+			std::filesystem::create_directories(dump_dir);
+			std::filesystem::path dp(dump_dir);
+			const auto* in_t = reinterpret_cast<const uint16_t*>(vec_mem.data() + reinterpret_cast<uintptr_t>(kernel_args.nss.input_tensor));
+			const auto& kL = kernel_args.nss.layers[NssV1::KPN_LAYER];
+			const auto& tL = kernel_args.nss.layers[NssV1::TEMPORAL_LAYER];
+			const auto* k_ptr = reinterpret_cast<const uint16_t*>(vec_mem.data() + reinterpret_cast<uintptr_t>(kL.out));
+			const auto* t_ptr = reinterpret_cast<const uint16_t*>(vec_mem.data() + reinterpret_cast<uintptr_t>(tL.out));
+			NssV1Host::dump_fp16_as_f32(dp / "input_tensor.f32", in_t, size_t(kernel_args.nss.pad_h) * kernel_args.nss.pad_w * 12u);
+			NssV1Host::dump_fp16_as_f32(dp / "kpn_params.f32", k_ptr, size_t(kL.out_h) * kL.out_w * kL.cout);
+			NssV1Host::dump_fp16_as_f32(dp / "temporal_params.f32", t_ptr, size_t(tL.out_h) * tL.out_w * tL.cout);
+			NssV1Host::dump_fp16_as_f32(dp / "out_colour_linear.f32", out_rgb16, size_t(kernel_args.nss.out_h) * kernel_args.nss.out_w * 3u);
+		}
 	}
 
 	for(auto& tp : tps) delete tp;
@@ -1432,9 +1674,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& l1d : l1ds) delete l1d;
 	for(auto& thread_scheduler : thread_schedulers) delete thread_scheduler;
 	for(auto& rtc : rtcs) delete rtc;
+	for(auto& mma : mmas) delete mma;
+	for(auto& scratchpad : scratchpads) delete scratchpad;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
-	if(!rr_ok) throw std::runtime_error("workload validation failed");
 }}}
 
 int main(int argc, char* argv[])

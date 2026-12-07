@@ -34,6 +34,20 @@ public:
 		const std::vector<UnitSFU*>* unique_sfus{nullptr};
 		const std::vector<UnitMemoryBase*>* unique_mems{nullptr};
 		UnitMemoryBase* inst_cache{nullptr};
+
+		//Wait until all six mma descriptor registers are ready before issuing an mma (include/mma-desc.hpp).
+		//Only a control experiment turns this off.
+		bool mma_descriptor_check{true};
+
+		//Store fence for mma (M2.6b): a TP store into Simulator::mma_ordered_ranges carries write_ack, and a
+		//thread's mma waits until all of its acknowledged stores are back. Only a control experiment turns this off.
+		bool mma_store_fence{true};
+		uint8_t store_group{0}; //0 = default/PT, 1 = group 1 (NSS ByTM)
+
+		//M2.7b: this TM's scratchpad (UnitScratchpad) and its size. Loads and stores whose address lies at or above
+		//Scratchpad::BASE go there instead of the L1; null = no scratchpad (such an access then stops the run).
+		UnitMemoryBase* scratchpad{nullptr};
+		uint64_t scratch_bytes{0};
 	};
 
 protected:
@@ -52,6 +66,7 @@ protected:
 
 		bool halted{false};
 		bool barrier_waiting{false}; //whole-thread wait, independent of the destination register
+		uint32_t stores_awaiting_ack{0}; //stores into mma_ordered_ranges whose DRAM acknowledgement is not back
 		ParallelIssueRole parallel_issue_role{ParallelIssueRole::Inactive};
 
 		struct IBuffer
@@ -77,6 +92,13 @@ protected:
 	const std::vector<UnitBase*>& _unit_table;
 	const std::vector<UnitSFU*>& _unique_sfus;
 	const std::vector<UnitMemoryBase*>& _unique_mems;
+	bool _mma_descriptor_check;
+	bool _mma_store_fence;
+	uint8_t _store_group{0};
+	UnitMemoryBase* _scratchpad{nullptr};
+	uint64_t _scratch_bytes{0};
+
+	bool _is_scratch_access(const ThreadData& thread) const;
 
 	MemoryRequest coalescing_buffer;
 
@@ -112,6 +134,11 @@ public:
 		uint64_t _resource_stall_counters[(size_t)ISA::RISCV::InstrType::NUM_TYPES];
 		uint64_t _data_stall_counters[(size_t)ISA::RISCV::InstrType::NUM_TYPES];
 		std::map<paddr_t, uint64_t> _profile_counters;
+		uint64_t mma_descriptor_stalls{0}; //cycles an mma waited for one of its descriptor registers rs1..rs1+5
+		uint64_t mma_store_fence_stalls{0}; //cycles an mma waited for its thread's acknowledged stores
+		uint64_t mma_ordered_stores{0};     //stores into mma_ordered_ranges, each acknowledged by DRAM
+		uint64_t scratch_loads{0}, scratch_stores{0}; //TP accesses to the TM scratchpad (M2.7b)
+		uint64_t barrier_store_wait_stalls{0};        //cycles a barrier waited for the thread's store acknowledgements (M2.7c)
 
 	public:
 		Log() { reset(); }
@@ -126,6 +153,11 @@ public:
 			}
 
 			_profile_counters.clear();
+			mma_descriptor_stalls = 0;
+			mma_store_fence_stalls = 0;
+			mma_ordered_stores = 0;
+			scratch_loads = scratch_stores = 0;
+			barrier_store_wait_stalls = 0;
 		}
 
 		void accumulate(const Log& other)
@@ -139,6 +171,12 @@ public:
 
 			for(auto& a : other._profile_counters)
 				_profile_counters[a.first] += a.second;
+			mma_descriptor_stalls += other.mma_descriptor_stalls;
+			mma_store_fence_stalls += other.mma_store_fence_stalls;
+			mma_ordered_stores += other.mma_ordered_stores;
+			scratch_loads += other.scratch_loads;
+			scratch_stores += other.scratch_stores;
+			barrier_store_wait_stalls += other.barrier_store_wait_stalls;
 		}
 
 		void profile_instruction(vaddr_t pc)

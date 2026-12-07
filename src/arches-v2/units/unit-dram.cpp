@@ -131,8 +131,31 @@ bool UnitDRAMRamulator::_store(const MemoryRequest& request, uint channel_index)
 	{
 		std::memcpy(&_data_u8[request.paddr], request.data, request.size);
 		simulator->stores_in_flight--;
+		simulator->group_stores_in_flight[request.flags.store_group]--;
 		log.stores++;
 		log.bytes_written += request.size;
+
+		//Matrix-unit store: acknowledge it through the normal return path. The data is already in memory,
+		//so the acknowledgement is ready now; it carries no data (size 0).
+		if(request.flags.write_ack)
+		{
+			uint return_id;
+			if(_free_return_ids.empty())
+			{
+				return_id = _returns.size();
+				_returns.emplace_back();
+			}
+			else
+			{
+				return_id = _free_return_ids.top();
+				_free_return_ids.pop();
+			}
+			MemoryReturn& ack = _returns[return_id];
+			ack = MemoryReturn(request);
+			ack.size = 0;
+			_controllers[channel_index].return_queue.push({_current_cycle, return_id});
+			_pending_requests++;
+		}
 	}
 
 	return enqueue_success;
@@ -223,7 +246,7 @@ void UnitDRAMRamulator::clock_fall()
 				printf("Load Return(%d): 0x%llx\n", ret.port, ret.paddr);
 			#endif
 				_assert(_current_cycle >= ramulator_return.return_cycle);
-				log.bytes_read += ret.size;
+				if(ret.type == MemoryRequest::Type::LOAD) log.bytes_read += ret.size;
 				_return_network.write(ret, source_index);
 				_free_return_ids.push(ramulator_return.return_id);
 				controller.return_queue.pop();

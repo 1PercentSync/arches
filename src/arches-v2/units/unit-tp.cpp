@@ -1,4 +1,8 @@
 #include "unit-tp.hpp"
+#include "mma-desc.hpp"
+#include "scratchpad.hpp"
+
+#include <cstdlib>
 
 namespace Arches {
 namespace Units {
@@ -23,6 +27,11 @@ UnitTP::UnitTP(const Configuration& config) :
 	_tp_index(config.tp_index),
 	_tm_index(config.tm_index),
 	_num_tps_per_i_cache(config.num_tps_per_i_cache),
+	_mma_descriptor_check(config.mma_descriptor_check),
+	_mma_store_fence(config.mma_store_fence),
+	_scratchpad(config.scratchpad),
+	_scratch_bytes(config.scratch_bytes),
+	_store_group(config.store_group),
 	log()
 {
 	for(uint i = 0; i < _thread_data.size(); i++)
@@ -49,6 +58,7 @@ void UnitTP::reset()
 		thread.i_buffer.paddr = 0;
 		thread.halted = false;
 		thread.barrier_waiting = false;
+		thread.stores_awaiting_ack = 0;
 		thread.parallel_issue_role = ParallelIssueRole::Inactive;
 
 		for(uint i = 0; i < 32; ++i)
@@ -92,12 +102,41 @@ void UnitTP::_clear_register_pending(uint thread_id, ISA::RISCV::DstReg dst)
 		 _thread_exec_arbiter.add(thread_id);
 }
 
+//A load or store at or above Scratchpad::BASE goes to the TM scratchpad (M2.7b). Only plain loads and stores:
+//custom requests carry other meanings in vaddr (an mma carries its A address). The cheap register test first,
+//so ordinary accesses never build a request here; rs1 + imm can reach 2 KiB below the base register.
+bool UnitTP::_is_scratch_access(const ThreadData& thread) const
+{
+	const auto type = thread.instr_info.instr_type;
+	if(type != ISA::RISCV::InstrType::LOAD && type != ISA::RISCV::InstrType::STORE) return false;
+	const uint64_t base = thread.int_regs.registers[thread.instr.rs1].u64;
+	if(base + 2048 < Scratchpad::BASE || base >= (~0x0ull << 20)) return false;
+	ISA::RISCV::ExecutionItem item = {thread.pc, const_cast<ISA::RISCV::IntegerRegisterFile*>(&thread.int_regs),
+		const_cast<ISA::RISCV::FloatingPointRegisterFile*>(&thread.float_regs), _tm_index, _tp_index, 0};
+	const MemoryRequest req = thread.instr_info.generate_request(item, thread.instr);
+	return req.vaddr >= Scratchpad::BASE && req.vaddr < (~0x0ull << 20);
+}
+
 void UnitTP::_process_load_return(const MemoryReturn& ret)
 {
 	BitStack58 dst = ret.dst;
 	uint ret_thread_id = dst.pop(4);
-	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	ThreadData& ret_thread = _thread_data[ret_thread_id];
+	//Acknowledgement of a store into mma_ordered_ranges (M2.6b): no data, no register; it may release an mma.
+	//Its dst holds only the thread (a store has no destination register), so it is handled before the register
+	//is popped. Only write_ack marks it: traceray and sample2d are STORE-type requests too, and return results.
+	if(ret.type == MemoryRequest::Type::STORE && ret.flags.write_ack)
+	{
+		if(ret_thread.stores_awaiting_ack == 0)
+		{
+			printf("UnitTP %u.%u: store acknowledgement for thread %u without an outstanding store (paddr 0x%llx, size %u)\n",
+				_tm_index, _tp_index, ret_thread_id, (unsigned long long)ret.paddr, (uint)ret.size);
+			std::abort();
+		}
+		ret_thread.stores_awaiting_ack--;
+		return;
+	}
+	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	if(ret.type == MemoryRequest::Type::BARRIER)
 	{
 		_assert(ret_thread.barrier_waiting);
@@ -128,6 +167,14 @@ uint8_t UnitTP::_check_dependancies(uint thread_id)
 			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
 		for(uint i = 0; i < 32; ++i)
 			if(thread.float_regs_pending[i]) return thread.float_regs_pending[i];
+	}
+
+	//mma reads its descriptor from six consecutive integer registers starting at rs1 (include/mma-desc.hpp).
+	//The I-type case below only checks rs1, so wait here until none of the six is pending.
+	if(_mma_descriptor_check && instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
+	{
+		for(uint i = instr.rs1; i < instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
+			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
 	}
 
 	uint8_t* dst_pending = instr_info.dst_reg_type == ISA::RISCV::RegFile::INT ? thread.int_regs_pending : thread.float_regs_pending;
@@ -229,16 +276,26 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		return false;
 	}
 
-    // Conservative scalar-workspace ordering. This is a functional backend,
-    // not the future matrix/scratch performance model. All stores drain before
-    // an uncached workspace load can observe a preceding result.
-    if(thread.instr_info.instr_type==ISA::RISCV::InstrType::LOAD && simulator->stores_in_flight.load()!=0 && !simulator->rr_scalar_uncached_ranges.empty()) {
-        ISA::RISCV::ExecutionItem item={thread.pc,&thread.int_regs,&thread.float_regs,_tm_index,_tp_index,thread_id};
-        auto req=thread.instr_info.generate_request(item,thread.instr);
-        if(Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr)){
-            phase=DecodePhase::DATA_HAZARD;stalling_instr_type=ISA::RISCV::InstrType::LOAD;return false;
-        }
-    }
+	//M2.6b store fence: the matrix unit must see this thread's earlier stores into mma_ordered_ranges, so an mma
+	//waits until DRAM has acknowledged all of them. The thread stays in the arbiter and retries; the stall is
+	//charged to STORE, not to CUSTOM8 (that counts status waits).
+	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && thread.stores_awaiting_ack != 0)
+	{
+		phase = DecodePhase::DATA_HAZARD;
+		stalling_instr_type = ISA::RISCV::InstrType::STORE;
+		return false;
+	}
+	//M2.7c: barrier, barrier_group and tm_barrier wait the same way, so stores to the TM scratchpad (and fenced
+	//global stores) made before a barrier are visible to every thread released by it. Threads that never made
+	//such a store never wait here, so kernels without scratchpad or fenced stores keep their timing.
+	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && thread.instr_info.encoding == ISA::RISCV::Encoding::U &&
+		thread.stores_awaiting_ack != 0)
+	{
+		phase = DecodePhase::DATA_HAZARD;
+		stalling_instr_type = ISA::RISCV::InstrType::STORE;
+		return false;
+	}
+
 	//check for pipline hazards
 	if(_unit_table[(uint)thread.instr_info.instr_type])
 	{
@@ -256,12 +313,14 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		else if(thread.instr_info.exec_type == ISA::RISCV::ExecType::MEMORY)
 		{
 			//U-type custom requests (fchthrd, barrier) carry no base register: the rs1 bits are part of
-			//the immediate, so they always go to a unit. Everything else may target the thread stack.
-			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
+			//the immediate, so they always go to a unit. mma always goes to its unit too: a bad address in
+			//its descriptor is answered with a status, not treated as a stack access. Everything else may
+			//target the thread stack.
+			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
 			if(to_unit)
 			{
-				//check for pipline hazard
-				UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
+				//check for pipline hazard; scratchpad accesses wait for the scratchpad's port, not the L1's
+				UnitMemoryBase* mem = _is_scratch_access(thread) && _scratchpad ? _scratchpad : (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
 				if(!mem->request_port_write_valid(_tp_index))
 				{
 					phase = DecodePhase::PIPLINE_HAZARD;
@@ -322,6 +381,14 @@ void UnitTP::clock_fall()
 		if(stall_phase == DecodePhase::DATA_HAZARD)
 		{
 			log.log_data_stall(stall_type, thread.pc);
+			//An mma held back by one of its descriptor registers (rs1..rs1+5), as opposed to its rd.
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
+				for(uint i = thread.instr.rs1; i < thread.instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
+					if(i != 0 && thread.int_regs_pending[i]) { log.mma_descriptor_stalls++; break; }
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && stall_type == ISA::RISCV::InstrType::STORE)
+				log.mma_store_fence_stalls++;
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && stall_type == ISA::RISCV::InstrType::STORE)
+				log.barrier_store_wait_stalls++;
 		}
 		else if(stall_phase == DecodePhase::PIPLINE_HAZARD)
 		{
@@ -395,7 +462,30 @@ void UnitTP::clock_fall()
 	else if (thread.instr_info.exec_type == ISA::RISCV::ExecType::MEMORY)
 	{
 		MemoryRequest req = thread.instr_info.generate_request(exec_item, thread.instr);
-		if (req.vaddr < (~0x0ull << 20))
+		const bool plain_access = thread.instr_info.instr_type == ISA::RISCV::InstrType::LOAD || thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE;
+		if (plain_access && req.vaddr >= Scratchpad::BASE && req.vaddr < (~0x0ull << 20))
+		{
+			//M2.7b TM scratchpad: never cached, not counted in stores_in_flight. A store is acknowledged by the
+			//scratchpad (write_ack), so the thread's mma, tm_barrier and barriers can wait for it (stores_awaiting_ack).
+			if(!_scratchpad || !Scratchpad::contains(req.vaddr, req.size, _scratch_bytes))
+			{
+				printf("UnitTP %u.%u: scratchpad access 0x%llx size %u outside the %llu-byte window at pc 0x%llx\n", _tm_index, _tp_index,
+					(unsigned long long)req.vaddr, (uint)req.size, (unsigned long long)_scratch_bytes, (unsigned long long)thread.pc);
+				std::abort();
+			}
+			req.dst.push(thread_id, 4);
+			req.port = _tp_index;
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
+			{
+				req.flags.write_ack = 1;
+				thread.stores_awaiting_ack++;
+				log.scratch_stores++;
+			}
+			else log.scratch_loads++;
+			_set_dependancies(thread_id);
+			_scratchpad->write_request(req);
+		}
+		else if (req.vaddr < (~0x0ull << 20))
 		{
 			_assert(req.vaddr < 4ull * 1024ull * 1024ull * 1024ull);
 			req.dst.push(thread_id, 4);
@@ -403,17 +493,29 @@ void UnitTP::clock_fall()
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
 			{
 				req.flags.omit_cache = 0b1111;
+				req.flags.store_group = _store_group;
 				simulator->stores_in_flight++;
+				simulator->group_stores_in_flight[_store_group]++;
                 if(simulator->global_store_observer)
                     simulator->global_store_observer(req.vaddr, req.size);
+				if(_mma_store_fence && !simulator->mma_ordered_ranges.empty() && Simulator::contains(simulator->mma_ordered_ranges, req.vaddr))
+				{
+					req.flags.write_ack = 1; //drop stale copies in this TM's L1 and the L2, and acknowledge from DRAM
+					thread.stores_awaiting_ack++;
+					log.mma_ordered_stores++;
+				}
 			}
-            if(req.type==MemoryRequest::Type::LOAD && Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr))
-                req.flags.omit_cache=0b1111;
 			_set_dependancies(thread_id);
 			if(req.type == MemoryRequest::Type::BARRIER)
 				thread.barrier_waiting = true;
 
 			UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
+			if(!mem)
+			{
+				//e.g. an mma issued while no matrix unit is configured
+				printf("No unit attached for instruction type %s at pc 0x%llx\n", ISA::RISCV::InstructionTypeNameDatabase::get_instance()[thread.instr_info.instr_type].c_str(), (unsigned long long)thread.pc);
+				std::abort();
+			}
 			mem->write_request(req);
 		}
 		else

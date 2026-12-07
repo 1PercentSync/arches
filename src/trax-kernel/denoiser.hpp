@@ -54,6 +54,48 @@ struct DenoiserPassBuffers
 	float* output;
 };
 
+#if TRAX_DEN_MMA
+//M2.6c: the query/key and value projections of a window on the matrix unit (D = A x Bt, contract v1).
+//A: the normalised keys, converted to FP16 into the window's workspace, 96 x C. Bt: each projection [32][C] from
+//the host's FP16 copy of the weights. M = 96 runs as 64 + 32 rows; K = C in chunks of up to 64, where later
+//chunks accumulate in place (D == C). The four products of a chunk are issued together and then waited for, so
+//a TM with several engines works on them at once. The TP's store fence (M2.6b) makes the FP16 keys visible to
+//the unit; statuses are counted by the simulator and must all be ok. Returns qk; v follows it.
+inline static const float* den_mma_projections(const TRaXKernelArgs& args, const float* keys, const float* weights, uint32_t window)
+{
+	const uint32_t C = args.den_channels;
+	uint8_t* workspace = args.den_workspace + size_t(window) * args.den_workspace_stride;
+	const uint16_t* a = reinterpret_cast<const uint16_t*>(workspace);
+	float* qk = reinterpret_cast<float*>(workspace + den_mma_a_bytes(C));
+	float* v = qk + 96 * 32;
+	//Four FP16 keys per 8-byte store (C is a multiple of 8): a quarter of the stores, and of the fence's acknowledgements.
+	for(uint32_t e = 0; e < 96 * C; e += 4)
+	{
+		const uint64_t packed = uint64_t(fp32_to_fp16(keys[e])) | uint64_t(fp32_to_fp16(keys[e + 1])) << 16 |
+			uint64_t(fp32_to_fp16(keys[e + 2])) << 32 | uint64_t(fp32_to_fp16(keys[e + 3])) << 48;
+#ifdef _MSC_VER
+		memcpy(workspace + 2 * e, &packed, 8);
+#else
+		//memcpy keeps the store well defined (A is read as uint16_t); the alignment lets GCC emit one sd
+		__builtin_memcpy(static_cast<uint8_t*>(__builtin_assume_aligned(workspace, 8)) + 2 * e, &packed, 8);
+#endif
+	}
+
+	const uint16_t* bt_qk = args.den_weights_h + (weights - args.den_weights);
+	const uint16_t* bt_v = bt_qk + 32 * C;
+	for(uint32_t k0 = 0; k0 < C; k0 += 64)
+	{
+		const uint32_t k = C - k0 < 64 ? C - k0 : 64;
+		const uint32_t s0 = mma(a + k0, bt_qk + k0, k0 ? qk : args.den_zero, qk, 64, 32, k, C, C, 32, 32);
+		const uint32_t s1 = mma(a + 64 * C + k0, bt_qk + k0, k0 ? qk + 64 * 32 : args.den_zero, qk + 64 * 32, 32, 32, k, C, C, 32, 32);
+		const uint32_t s2 = mma(a + k0, bt_v + k0, k0 ? v : args.den_zero, v, 64, 32, k, C, C, 32, 32);
+		const uint32_t s3 = mma(a + 64 * C + k0, bt_v + k0, k0 ? v + 64 * 32 : args.den_zero, v + 64 * 32, 32, 32, k, C, C, 32, 32);
+		mma_wait(s0); mma_wait(s1); mma_wait(s2); mma_wait(s3);
+	}
+	return qk;
+}
+#endif
+
 //The block on one window, reading the pass's input region and weight set.
 //Weight set, in reading order: the key norm's gain [C], the query/key and the value projections [32][C] each
 inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers, uint32_t window)
@@ -91,6 +133,10 @@ inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuff
 	}
 
 	//Query/key and value projections of every key: C channels to 32
+#if TRAX_DEN_MMA
+	const float* qk = den_mma_projections(args, keys, weights, window);
+	const float* v = qk + 96 * 32;
+#else
 #ifdef _MSC_VER
 	auto* projection = static_cast<float*>(_alloca(32 * C * sizeof(float)));
 #else
@@ -101,6 +147,7 @@ inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuff
 	den_dots(qk, keys, 96, projection, 32, C);
 	den_load(projection, weights, 32 * C); weights += 32 * C;
 	den_dots(v, keys, 96, projection, 32, C);
+#endif
 
 	//The window's 64 tokens go to the pass's output region
 	for(uint32_t t = 0; t < 64; ++t)

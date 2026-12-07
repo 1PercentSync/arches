@@ -7,3 +7,4 @@ if(ARCHES_BUILD_LEGACY_KERNEL_TOOLS)
 endif()
 
 add_subdirectory("m1-phase7-plan")
+add_subdirectory("m2-mma-ref")

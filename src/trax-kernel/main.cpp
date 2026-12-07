@@ -4,13 +4,11 @@
 #include "intersect.hpp"
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
-#ifdef TRAX_ENABLE_RR_E
-#include "rr-e.hpp"
-#endif
+#include "nss.hpp"
 
 #ifndef __riscv
 #include "sim-config.hpp"
-#include "rr-e-host.hpp"
+#include "nss-v1-host.hpp"
 #endif
 
 inline static uint32_t encode_pixel(rtm::vec3 in)
@@ -59,13 +57,15 @@ inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer
 	constexpr uint TILE_Y = 8;
 	constexpr uint TILE_SIZE = TILE_X * TILE_Y;
 
+	const uint32_t tiles_x = (args.framebuffer_width + TILE_X - 1u) / TILE_X;
 	uint tile_id = index / TILE_SIZE;
 	//tile_id = rtm::RNG::fast_hash(tile_id) % (args.framebuffer_size / TILE_SIZE);
-	uint32_t tile_x = tile_id % (args.framebuffer_width / TILE_X);
-	uint32_t tile_y = tile_id / (args.framebuffer_width / TILE_X);
+	uint32_t tile_x = tile_id % tiles_x;
+	uint32_t tile_y = tile_id / tiles_x;
 	uint thread_id = index % TILE_SIZE;
 	uint32_t x = tile_x * TILE_X + thread_id % TILE_X;
 	uint32_t y = tile_y * TILE_Y + thread_id / TILE_X;
+	if(x >= args.framebuffer_width || y >= args.framebuffer_height) return;
 	uint fb_index = y * args.framebuffer_width + x;
 
 	rtm::RNG rng(fb_index);
@@ -133,9 +133,15 @@ inline static void trace_pixel(const TRaXKernelArgs& args, uint32_t* framebuffer
 #endif
 }
 
+inline static uint32_t pt_work_count(const TRaXKernelArgs& args)
+{
+	return ((args.framebuffer_width + 3u) / 4u) * ((args.framebuffer_height + 7u) / 8u) * 32u;
+}
+
 inline static void pt_pass(const TRaXKernelArgs& args, uint32_t* framebuffer)
 {
-    for(uint index = fchthrd(); index < args.framebuffer_size; index = fchthrd())
+	const uint32_t total = pt_work_count(args);
+    for(uint index = fchthrd(); index < total; index = fchthrd())
         trace_pixel(args, framebuffer, index);
 }
 
@@ -267,13 +273,509 @@ inline static void stack_test(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_PARALLEL
+#if TRAX_KERNEL_TEST_MMA
+#ifndef __riscv
+#error "mma-test runs on the simulator only: its error cases pass addresses the host must not touch"
+#endif
+//Built by `make riscv/mma-test` (M2.3c). Every work item issues the descriptor cases below on its TM's matrix
+//unit, waits for each status and stores it. The placeholder unit only checks descriptors; the matrices are
+//never read. Framebuffer: pixels [0, 64) hold the matrices the descriptors point to, then MMA_TEST_CASES
+//statuses per work item. scripts/m2/check-mma-test.py checks them.
+constexpr uint32_t MMA_TEST_CASES = 11;
+inline static void mma_test(const TRaXKernelArgs& args)
+{
+	uint8_t* base = reinterpret_cast<uint8_t*>(args.framebuffer);
+	const uint16_t* a = reinterpret_cast<const uint16_t*>(base);        //A  2x3 FP16, bytes [0, 12)
+	const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + 64);  //Bt 2x3 FP16, bytes [64, 76)
+	float* c = reinterpret_cast<float*>(base + 128);                    //C  2x2 FP32, bytes [128, 144)
+	float* d = reinterpret_cast<float*>(base + 192);                    //D  2x2 FP32, bytes [192, 208)
+	const uint16_t* far_bt = reinterpret_cast<const uint16_t*>(uintptr_t(bt) + 0x100000000ull);
+	const uint32_t items = (args.framebuffer_size - 64) / MMA_TEST_CASES;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		//k comes from a fresh load, so a descriptor register is still waiting for it when mma issues:
+		//this exercises the TP's six-register dependency check.
+		const uint32_t k = 3 * (*(volatile const uint32_t*)&args.framebuffer_width != 0);
+		uint16_t on_stack[8] = {};
+		uint32_t* s = args.framebuffer + 64 + i * MMA_TEST_CASES;
+		s[0]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 3, 3, 2, 2));                                //0 valid
+		s[1]  = mma_wait(mma(a, bt, c, d, 2, 2, 0, 3, 3, 2, 2));                                //1 k = 0
+		s[2]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 2, 3, 2, 2));                                //2 lda < k
+		s[3]  = mma_wait(mma(a, bt, c, reinterpret_cast<float*>(base), 2, 2, k, 3, 3, 2, 2));   //3 D overlaps A
+		s[4]  = mma_wait(mma(a, bt, c, d, 65, 2, k, 3, 3, 2, 2));                               //4 m above the 64 maximum
+		s[5]  = mma_wait(mma(a, far_bt, c, d, 2, 2, k, 3, 3, 2, 2));                            //5 Bt above 4 GB
+		s[6]  = mma_wait(mma(on_stack, bt, c, d, 2, 2, k, 3, 3, 2, 2));                         //5 A on the thread stack
+		s[7]  = mma_wait(mma(a, bt, c, c, 2, 2, k, 3, 3, 2, 2));                                //0 D == C in place
+		s[8]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 70000, 3, 2, 2));                            //6 lda does not fit 16 bits, not issued
+		s[9]  = mma_wait(mma(a, bt, c, c + 4, 2, 2, k, 3, 3, 2, 2));                            //0 D right after C
+		s[10] = mma_wait(mma(a, bt, c, c, 2, 2, k, 3, 3, 2, 3));                                //3 D == C with a different ld
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
+//Built by `make riscv/mma-data-test` (M2.4b) and `make riscv/mma-dep-test` (M2.5a, see the second loop). Each work item fills its own A, Bt and C from a fixed integer
+//hash and puts a sentinel in the padding of C and D. After a barrier, so every input store has reached memory,
+//it multiplies them on the matrix unit and stores the status in pixel `item`. Every third item works in place
+//(D == C). Inputs are only ever stored by TPs, so no cache holds an old copy when the unit loads them (the
+//M2.4b completion semantics need that). scripts/m2/check-mma-data.py regenerates the inputs, computes D by
+//contract v1 and compares bit for bit with the memory the simulator leaves behind.
+struct MmaDataShape { uint32_t m, n, k, pad; };
+constexpr MmaDataShape MMA_DATA_SHAPES[8] = {{1, 1, 1, 0}, {2, 3, 5, 1}, {4, 4, 4, 0}, {8, 8, 8, 3},
+	{5, 7, 13, 2}, {16, 16, 16, 0}, {3, 16, 33, 1}, {16, 2, 64, 4}};
+constexpr uint32_t MMA_DATA_FIRST = 256, MMA_DATA_REGION = 8192;         //bytes; statuses live in pixels [0, 64)
+constexpr uint32_t MMA_DATA_BT = 2560, MMA_DATA_C = 5120, MMA_DATA_D = 6656; //offsets inside an item's region
+constexpr uint32_t MMA_DATA_SENTINEL = 0x7fc0dead;
+constexpr uint32_t MMA_DATA_DESC = 8128;  //6 x 64-bit descriptor registers per item (unused bytes of every shape)
+
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP || TRAX_KERNEL_TEST_MMA_SYNC || TRAX_KERNEL_TEST_MMA_FENCE || TRAX_KERNEL_TEST_MMA_SCRATCH
+inline static uint32_t mma_data_hash(uint32_t x)
+{
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+//FP16 with exponent field 13..16 (magnitudes in [0.25, 4)), so rounding order matters for the sums.
+inline static uint16_t mma_data_half(uint32_t h) { return uint16_t(((h & 1) << 15) | ((13 + ((h >> 1) & 3)) << 10) | ((h >> 3) & 1023)); }
+inline static float mma_data_c(uint32_t h) { return float(int(h % 2001) - 1000) / 64.0f; }
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
+
+inline static void mma_data_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_DATA_FIRST) / MMA_DATA_REGION;
+	if(items > 64) items = 64;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		const MmaDataShape s = MMA_DATA_SHAPES[i % 8];
+		const uint32_t lda = s.k + s.pad, ldc = s.n + s.pad;
+		uint8_t* base = fb + MMA_DATA_FIRST + i * MMA_DATA_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_DATA_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
+		uint32_t* d = reinterpret_cast<uint32_t*>(base + MMA_DATA_D);
+		for(uint32_t r = 0; r < s.m; ++r)
+			for(uint32_t q = 0; q < s.k; ++q) a[r * lda + q] = mma_data_half(mma_data_hash((i << 20) | (r << 9) | q));
+		for(uint32_t r = 0; r < s.n; ++r)
+			for(uint32_t q = 0; q < s.k; ++q) bt[r * lda + q] = mma_data_half(mma_data_hash((i << 20) | (1u << 18) | (r << 9) | q));
+		for(uint32_t r = 0; r < s.m; ++r)
+			for(uint32_t q = 0; q < ldc; ++q)
+			{
+				if(q < s.n) c[r * ldc + q] = mma_data_c(mma_data_hash((i << 20) | (2u << 18) | (r << 9) | q));
+				else reinterpret_cast<uint32_t*>(c)[r * ldc + q] = MMA_DATA_SENTINEL;
+				if(i % 3) d[r * ldc + q] = MMA_DATA_SENTINEL;
+			}
+#if TRAX_KERNEL_TEST_MMA_DEP
+		//The descriptor registers of this item's mma, for the dependency test to load straight from memory.
+		//They hold addresses, which differ between the simulator and a native run.
+		const MMADesc::Fields f{uint64_t(uintptr_t(a)), uint64_t(uintptr_t(bt)), uint64_t(uintptr_t(c)),
+			uint64_t(uintptr_t(i % 3 ? reinterpret_cast<float*>(d) : c)), lda, lda, ldc, ldc, s.m, s.n, s.k};
+		MMADesc::to_registers(f, reinterpret_cast<uint64_t*>(base + MMA_DATA_DESC));
+#endif
+	}
+	barrier();
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		const MmaDataShape s = MMA_DATA_SHAPES[i % 8];
+		const uint32_t lda = s.k + s.pad, ldc = s.n + s.pad;
+		uint8_t* base = fb + MMA_DATA_FIRST + i * MMA_DATA_REGION;
+		const uint16_t* a = reinterpret_cast<const uint16_t*>(base);
+		const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + MMA_DATA_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
+		float* d = i % 3 ? reinterpret_cast<float*>(base + MMA_DATA_D) : c;
+#if TRAX_KERNEL_TEST_MMA_DEP && defined(__riscv)
+		//M2.5a: clear a1..a5, load all six descriptor registers from global memory and issue mma at once, so
+		//a1..a5 are still waiting for their loads. Only the TP's six-register check holds the mma back; without
+		//it the unit sees zeros and answers bad shape. (Loads from the thread stack would not do: they complete
+		//at issue.)
+		(void)a; (void)bt; (void)d;
+		const uint64_t* desc = reinterpret_cast<const uint64_t*>(base + MMA_DATA_DESC);
+		uint32_t status;
+		asm volatile("li a1, 0\n\tli a2, 0\n\tli a3, 0\n\tli a4, 0\n\tli a5, 0\n\t"
+			"ld a0, 0(%1)\n\tld a1, 8(%1)\n\tld a2, 16(%1)\n\tld a3, 24(%1)\n\tld a4, 32(%1)\n\tld a5, 40(%1)\n\t"
+			".insn i 0x0b, 1, %0, a0, 0\n\t"
+			: "=r" (status) : "r" (desc) : "a0", "a1", "a2", "a3", "a4", "a5", "memory");
+		args.framebuffer[i] = mma_wait(status);
+#else
+		args.framebuffer[i] = mma_wait(mma(a, bt, c, d, s.m, s.n, s.k, lda, lda, ldc, ldc));
+#endif
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_ORDER
+//Built by `make riscv/mma-order-test` (M2.4c). Checks that an answered mma's D is what any later load from the
+//same TM sees, even when caches hold old copies. Per work item, after inputs are written and a barrier:
+//  the TP first loads W and C, so this TM's L1 holds their old contents;
+//  C += A x B in four in-place chunks of K = 16 (each chunk reads the D the previous one wrote);
+//  W = A1 x B1 + C1, then the TP copies W to out1; W = A2 x B2 + C2, then the TP copies W to out2.
+//scripts/m2/check-mma-order.py checks C against one K = 64 product and out1, out2, W against contract v1.
+//With --mma-write-ack=0 (M2.4b semantics) these reads hit the old copies and the check must fail.
+constexpr uint32_t MMA_ORDER_FIRST = 256, MMA_ORDER_REGION = 8192;
+constexpr uint32_t MMA_ORDER_BT = 2048, MMA_ORDER_C = 4096, MMA_ORDER_W = 5120, MMA_ORDER_C1 = 5376,
+	MMA_ORDER_C2 = 5632, MMA_ORDER_OUT1 = 5888, MMA_ORDER_OUT2 = 6144;
+
+inline static void mma_order_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_ORDER_FIRST) / MMA_ORDER_REGION;
+	if(items > 16) items = 16;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_ORDER_FIRST + i * MMA_ORDER_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_ORDER_BT);
+		for(uint32_t r = 0; r < 16; ++r)
+			for(uint32_t q = 0; q < 64; ++q)
+			{
+				a[r * 64 + q] = mma_data_half(mma_data_hash((i << 20) | (3u << 17) | (r << 8) | q));
+				bt[r * 64 + q] = mma_data_half(mma_data_hash((i << 20) | (4u << 17) | (r << 8) | q));
+			}
+		float* c = reinterpret_cast<float*>(base + MMA_ORDER_C);
+		for(uint32_t e = 0; e < 256; ++e) c[e] = mma_data_c(mma_data_hash((i << 20) | (5u << 17) | e));
+		float* c1 = reinterpret_cast<float*>(base + MMA_ORDER_C1);
+		float* c2 = reinterpret_cast<float*>(base + MMA_ORDER_C2);
+		uint32_t* w = reinterpret_cast<uint32_t*>(base + MMA_ORDER_W);
+		for(uint32_t e = 0; e < 64; ++e)
+		{
+			c1[e] = mma_data_c(mma_data_hash((i << 20) | (6u << 17) | e));
+			c2[e] = mma_data_c(mma_data_hash((i << 20) | (7u << 17) | e));
+			w[e] = 0x7fc0dead;
+		}
+	}
+	barrier();
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_ORDER_FIRST + i * MMA_ORDER_REGION;
+		const uint16_t* a = reinterpret_cast<const uint16_t*>(base);
+		const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + MMA_ORDER_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_ORDER_C);
+		float* w = reinterpret_cast<float*>(base + MMA_ORDER_W);
+		const float* c1 = reinterpret_cast<const float*>(base + MMA_ORDER_C1);
+		const float* c2 = reinterpret_cast<const float*>(base + MMA_ORDER_C2);
+		uint32_t* out1 = reinterpret_cast<uint32_t*>(base + MMA_ORDER_OUT1);
+		uint32_t* out2 = reinterpret_cast<uint32_t*>(base + MMA_ORDER_OUT2);
+		uint32_t* s = args.framebuffer + 4 * i;
+
+		//Bring W and C into this TM's L1 so that old copies exist.
+		uint32_t touch = 0;
+		for(uint32_t e = 0; e < 64; ++e) touch ^= reinterpret_cast<volatile const uint32_t*>(w)[e];
+		for(uint32_t e = 0; e < 256; ++e) touch ^= reinterpret_cast<volatile const uint32_t*>(c)[e];
+		s[3] = touch;
+
+		uint32_t status = 0;
+		for(uint32_t chunk = 0; chunk < 4; ++chunk)
+			status |= mma_wait(mma(a + 16 * chunk, bt + 16 * chunk, c, c, 16, 16, 16, 64, 64, 16, 16));
+		s[0] = status;
+
+		s[1] = mma_wait(mma(a, bt, c1, w, 8, 8, 8, 64, 64, 8, 8));
+		for(uint32_t e = 0; e < 64; ++e) out1[e] = reinterpret_cast<volatile const uint32_t*>(w)[e];
+		s[2] = mma_wait(mma(a + 8 * 64, bt + 8 * 64, c2, w, 8, 8, 8, 64, 64, 8, 8));
+		for(uint32_t e = 0; e < 64; ++e) out2[e] = reinterpret_cast<volatile const uint32_t*>(w)[e];
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_SYNC
+//Built by `make riscv/mma-sync-test` (M2.5b). Synchronisation across threads and TMs, in three phases:
+//  1. every item's A, Bt, C are written and D is filled with a sentinel; barrier
+//  2. a producer issues the item's mma and does NOT wait for it; it reads D once at once (an unsynchronised
+//     read, which on the simulator still sees the sentinel) and records its TM; barrier. The barrier cannot
+//     issue while the mma's status register is pending, and its drain waits for D's stores.
+//  3. a consumer, usually another thread and often on another TM, copies D to `out` and records its TM.
+//scripts/m2/check-mma-sync.py checks out and D against contract v1 and counts cross-TM items.
+constexpr uint32_t MMA_SYNC_REGION = 4096;
+constexpr uint32_t MMA_SYNC_BT = 256, MMA_SYNC_C = 512, MMA_SYNC_D = 1024, MMA_SYNC_OUT = 1536, MMA_SYNC_META = 2048;
+
+inline static void mma_sync_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = args.framebuffer_size * 4 / MMA_SYNC_REGION;
+	if(items > 256) items = 256;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_SYNC_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_SYNC_C);
+		uint32_t* d = reinterpret_cast<uint32_t*>(base + MMA_SYNC_D);
+		for(uint32_t e = 0; e < 64; ++e)
+		{
+			a[e] = mma_data_half(mma_data_hash((i << 20) | (8u << 16) | e));
+			bt[e] = mma_data_half(mma_data_hash((i << 20) | (9u << 16) | e));
+			c[e] = mma_data_c(mma_data_hash((i << 20) | (10u << 16) | e));
+			d[e] = 0x7fc0dead;
+		}
+		reinterpret_cast<uint32_t*>(base + MMA_SYNC_META)[3] = 0xffffffffu; //status slot, see phase 2
+	}
+	barrier();
+	//The status of the thread's last mma stays in its register until after the next barrier: nothing waits
+	//for it before then, so only the barrier itself can hold the thread until the mma has finished.
+	uint32_t status = 0;
+	uint32_t* status_slot = nullptr;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint32_t* meta = reinterpret_cast<uint32_t*>(base + MMA_SYNC_META);
+		float* d = reinterpret_cast<float*>(base + MMA_SYNC_D);
+		status = mma(reinterpret_cast<const uint16_t*>(base), reinterpret_cast<const uint16_t*>(base + MMA_SYNC_BT),
+			reinterpret_cast<const float*>(base + MMA_SYNC_C), d, 8, 8, 8, 8, 8, 8, 8);   //no mma_wait
+		meta[2] = reinterpret_cast<volatile const uint32_t*>(d)[0];                      //unsynchronised read
+		meta[0] = tm_index(thrdid());
+		status_slot = meta + 3;
+	}
+	barrier();
+	if(status_slot) *status_slot = mma_wait(status); //already answered: the barrier waited for it
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + i * MMA_SYNC_REGION;
+		uint32_t* meta = reinterpret_cast<uint32_t*>(base + MMA_SYNC_META);
+		const volatile uint32_t* d = reinterpret_cast<const volatile uint32_t*>(base + MMA_SYNC_D);
+		uint32_t* out = reinterpret_cast<uint32_t*>(base + MMA_SYNC_OUT);
+		for(uint32_t e = 0; e < 64; ++e) out[e] = d[e];
+		meta[1] = tm_index(thrdid());
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_FENCE
+//Built by `make riscv/mma-fence-test` (M2.6b). A TP writes an mma's inputs and issues the mma at once, with no
+//barrier in between, as the denoiser will (it cannot use a barrier inside a window). Each work item does four
+//rounds on the same A, Bt, C and D addresses with new data every round, and copies D to out[round] after the
+//answer. Rounds 1 to 3 find the previous round's inputs in this TM's L1 (the unit loaded them through it).
+//Run with --mma-ordered-framebuffer=1: the TP's stores then wait to be acknowledged before the mma issues and
+//drop the stale copies. scripts/m2/check-mma-fence.py checks every out[round] against contract v1; with
+//--mma-store-fence=0 the unit reads old or not yet written inputs and the check must fail.
+constexpr uint32_t MMA_FENCE_FIRST = 1024, MMA_FENCE_REGION = 8192, MMA_FENCE_ROUNDS = 4; //statuses in pixels [0, 256)
+constexpr uint32_t MMA_FENCE_BT = 512, MMA_FENCE_C = 1024, MMA_FENCE_D = 2048, MMA_FENCE_OUT = 3072;
+
+inline static void mma_fence_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_FENCE_FIRST) / MMA_FENCE_REGION;
+	if(items > 32) items = 32;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_FENCE_FIRST + i * MMA_FENCE_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_FENCE_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_FENCE_C);
+		float* d = reinterpret_cast<float*>(base + MMA_FENCE_D);
+		for(uint32_t round = 0; round < MMA_FENCE_ROUNDS; ++round)
+		{
+			const uint32_t key = (i << 20) | (round << 18);
+			for(uint32_t e = 0; e < 256; ++e)
+			{
+				a[e] = mma_data_half(mma_data_hash(key | e));
+				bt[e] = mma_data_half(mma_data_hash(key | (1u << 16) | e));
+				c[e] = mma_data_c(mma_data_hash(key | (2u << 16) | e));
+			}
+			args.framebuffer[i * MMA_FENCE_ROUNDS + round] = mma_wait(mma(a, bt, c, d, 16, 16, 16, 16, 16, 16, 16));
+			const volatile uint32_t* dv = reinterpret_cast<const volatile uint32_t*>(d);
+			uint32_t* out = reinterpret_cast<uint32_t*>(base + MMA_FENCE_OUT + round * 1024);
+			for(uint32_t e = 0; e < 256; ++e) out[e] = dv[e];
+		}
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_SCRATCH
+//Built by `make riscv/scratch-test` (M2.7b). TP loads and stores to the TM scratchpad, each thread in its own
+//256-byte slot (no sharing between threads: tm_barrier comes with M2.7c). Per work item the thread writes its
+//slot with bytes (sb), halves (sh), floats (fsw), words (sw) and doublewords (sd), reads it back as 64 words (lw)
+//and 32 doublewords (ld), and stores a checksum in pixel `item`. Run with --max-threads=4: 64 TPs x 4 threads
+//x 256 bytes fill the 64 KB exactly. scripts/m2/check-scratch.py recomputes every checksum.
+inline static uint32_t scratch_hash(uint32_t x)
+{
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+inline static void scratch_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	uint8_t* slot = scratch_base() + ((tp_index(id) * 4u + thread_index(id)) % 256u) * 256u;
+	volatile uint8_t* b = slot;
+	volatile uint16_t* h = reinterpret_cast<volatile uint16_t*>(slot);
+	volatile uint32_t* w = reinterpret_cast<volatile uint32_t*>(slot);
+	volatile float* f = reinterpret_cast<volatile float*>(slot);
+	volatile uint64_t* d = reinterpret_cast<volatile uint64_t*>(slot);
+	for(uint32_t i = fchthrd(); i < args.framebuffer_size; i = fchthrd())
+	{
+		const uint32_t key = i * 1024u;
+		for(uint32_t e = 0; e < 64; ++e) b[e] = uint8_t(scratch_hash(key + e));                      //bytes 0..63
+		for(uint32_t e = 32; e < 64; ++e) h[e] = uint16_t(scratch_hash(key + 128 + e));              //bytes 64..127
+		for(uint32_t e = 32; e < 36; ++e) f[e] = float(i) + float(e);                                //bytes 128..143
+		for(uint32_t e = 36; e < 48; ++e) w[e] = scratch_hash(key + 256 + e);                        //bytes 144..191
+		for(uint32_t e = 24; e < 32; ++e) d[e] = (uint64_t(scratch_hash(key + 384 + e)) << 32) | scratch_hash(key + 512 + e); //192..255
+		uint32_t sum = 0;
+		for(uint32_t e = 0; e < 64; ++e) sum = sum * 31u + w[e];
+		for(uint32_t e = 0; e < 32; ++e) { const uint64_t v = d[e]; sum = sum * 37u + uint32_t(v ^ (v >> 32)); }
+		args.framebuffer[i] = sum;
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_TM_BARRIER
+//Built by `make riscv/tm-barrier-test` (M2.7c). Scratchpad data passed between threads of one TM. Every thread
+//owns slot s = tp * 4 + thread of 16 bytes (run with --max-threads=4) and reads the slot of its partner, the
+//same thread index on TP tp ^ 1, which is another TP of the same TM:
+//  round 1: write own slot, tm_barrier, read partner, tm_barrier (nobody overwrites before every read)
+//  round 2: write own slot, barrier (global), read partner, tm_barrier
+//Pixels 4g..4g+3 (g = the thread's global index): thrdid, round-1 read, round-2 read, 0xA5000000 | the last
+//tm_barrier count (3). scripts/m2/check-tm-barrier.py recomputes what each partner wrote.
+inline static uint32_t tmb_value(uint32_t tm, uint32_t slot, uint32_t round)
+{
+	uint32_t x = (tm << 16) ^ (slot << 4) ^ round ^ 0x9e3779b9u;
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+inline static void tm_barrier_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id), tp = tp_index(id), th = thread_index(id);
+	const uint32_t slot = tp * 4u + th, partner = (tp ^ 1u) * 4u + th;
+	volatile uint32_t* own = reinterpret_cast<volatile uint32_t*>(scratch_base() + slot * 16u);
+	volatile uint32_t* other = reinterpret_cast<volatile uint32_t*>(scratch_base() + partner * 16u);
+	const uint32_t g = (tm * 64u + tp) * 4u + th;
+	uint32_t* out = args.framebuffer + 4u * g;
+	const bool fits = 4u * g + 3u < args.framebuffer_size;
+
+	*own = tmb_value(tm, slot, 1);
+	tm_barrier();
+	const uint32_t r1 = *other;
+	tm_barrier();
+	*own = tmb_value(tm, slot, 2);
+	barrier();
+	const uint32_t r2 = *other;
+	const uint32_t count = tm_barrier();
+	if(fits)
+	{
+		out[0] = id;
+		out[1] = r1;
+		out[2] = r2;
+		out[3] = 0xA5000000u | count;
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_SCRATCH
+//Built by `make riscv/mma-scratch-test` (M2.7d). The matrix unit reading and writing the TM scratchpad. Every
+//thread owns slot s = tp * 4 + thread of 256 bytes (run with --max-threads=4: 64 TPs x 4 threads fill the 64 KB)
+//and its partner is the same thread index on TP tp ^ 1, as in tm-barrier-test:
+//  1. write A (4x8) and Bt (4x8) into its slot with TP stores, then at once D1 = A x B on the unit with A, Bt
+//     and D1 in the scratchpad and a null C (the mma waits for the slot stores' acknowledgements);
+//     copy D1 out of the scratchpad
+//  2. tm_barrier, then D2 = A(partner) x B + C on the unit: A from the partner's slot, Bt from its own, C from a
+//     constant table in global memory, D2 straight into the framebuffer (mixed spaces)
+//  3. tm_barrier
+//Each thread writes 64 words at 64g (g = (tm * 64 + tp) * 4 + thread): [0] thrdid, [1] status 1, [2] status 2,
+//[3] 0xA5000000 | the last tm_barrier count (2), [4..19] D1, [32..47] D2 (written by the unit). Run with a
+//1024x768 framebuffer so all 46 x 256 threads fit. scripts/m2/check-mma-scratch.py recomputes D1 and D2.
+constexpr uint32_t MSC_M = 4, MSC_N = 4, MSC_K = 8, MSC_SLOT = 256, MSC_OUT = 64; //MSC_OUT: words per thread
+constexpr uint32_t MSC_BT = 64, MSC_D = 128;                                     //offsets inside a slot
+struct MscTable { float v[MSC_M * MSC_N]; };
+constexpr MscTable msc_table()
+{
+	MscTable t{};
+	for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) t.v[e] = float(int((e * 7u) % 16u) - 8) * 0.375f;
+	return t;
+}
+alignas(64) static constexpr MscTable MSC_C = msc_table(); //global, read-only: no TP ever stores to it
+
+inline static void mma_scratch_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id), tp = tp_index(id), th = thread_index(id);
+	const uint32_t slot = (tp * 4u + th) % 256u, partner = ((tp ^ 1u) * 4u + th) % 256u;
+	uint8_t* own = scratch_base() + slot * MSC_SLOT;
+	const uint16_t* other_a = reinterpret_cast<const uint16_t*>(scratch_base() + partner * MSC_SLOT);
+	uint16_t* a = reinterpret_cast<uint16_t*>(own);
+	uint16_t* bt = reinterpret_cast<uint16_t*>(own + MSC_BT);
+	float* d1 = reinterpret_cast<float*>(own + MSC_D);
+	const uint32_t g = (tm * 64u + tp) * 4u + th;
+	uint32_t* out = args.framebuffer + MSC_OUT * g;
+	const bool fits = MSC_OUT * g + MSC_OUT <= args.framebuffer_size;
+
+	const uint32_t key = (tm << 20) | (slot << 8);
+	for(uint32_t e = 0; e < MSC_M * MSC_K; ++e)
+	{
+		a[e] = mma_data_half(mma_data_hash(key | e));
+		bt[e] = mma_data_half(mma_data_hash(key | 0x80u | e));
+	}
+	const uint32_t s1 = mma_wait(mma(a, bt, nullptr, d1, MSC_M, MSC_N, MSC_K, MSC_K, MSC_K, 0, MSC_N));
+	uint32_t got1[MSC_M * MSC_N];
+	const volatile uint32_t* d1v = reinterpret_cast<const volatile uint32_t*>(d1);
+	for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) got1[e] = d1v[e];
+
+	tm_barrier(); //every partner's A is in the scratchpad
+	uint32_t s2 = ~0u;
+	if(fits) s2 = mma_wait(mma(other_a, bt, MSC_C.v, reinterpret_cast<float*>(out + 32), MSC_M, MSC_N, MSC_K, MSC_K, MSC_K, MSC_N, MSC_N));
+	const uint32_t count = tm_barrier();
+	if(fits)
+	{
+		out[0] = id;
+		out[1] = s1;
+		out[2] = s2;
+		out[3] = 0xA5000000u | count;
+		for(uint32_t e = 0; e < MSC_M * MSC_N; ++e) out[4 + e] = got1[e];
+	}
+}
+#endif
+
+#if TRAX_KERNEL_PARALLEL || TRAX_KERNEL_PARALLEL_NSS
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
 {
 	//Custom-0, funct3 7. The marker itself is excluded from the issue counters.
 	asm volatile(".insn i 0x0b, 7, x0, x0, %0" : : "i"(static_cast<uint32_t>(role)) : "memory");
 }
+#endif
+
+#if TRAX_KERNEL_PARALLEL_NSS
+inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
+{
+	const uint32_t frames = args.parallel_frames;
+	if(frames == 0) return;
+	const auto& layout = args.parallel_layout;
+	const uint32_t id = thrdid();
+	const auto worker = layout.worker(tm_index(id), tp_index(id), thread_index(id));
+	const auto work = layout.work(worker);
+	const uint32_t pt_items = pt_work_count(args);
+
+	//Ping-pong: round 0 PT(0), rounds 1..frames-1 overlap PT(r) with NSS(r-1), last round NSS(frames-1).
+	for(uint32_t round = 0; round <= frames; ++round)
+	{
+		if(worker.is_pt && round < frames && work.first < pt_items)
+		{
+			uint32_t* framebuffer = m1_framebuffer(args, round, 2);
+			mark_parallel_issue<ParallelIssueRole::PT>();
+			for(uint32_t pixel = work.first; pixel < pt_items; pixel += work.stride)
+				trace_pixel(args, framebuffer, pixel);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
+		}
+		if(!worker.is_pt && round > 0)
+		{
+			const uint32_t tm_rank = tm_index(id) - layout.pt_units;
+			const uint32_t num_nss_tms = layout.num_tms - layout.pt_units;
+			const uint32_t tm_lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
+			const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
+			mark_parallel_issue<ParallelIssueRole::Denoiser>();
+			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); },
+				tm_rank, num_nss_tms, tm_lane, tm_workers);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
+		}
+		barrier();
+	}
+}
+#endif
+
+#if TRAX_KERNEL_PARALLEL
 
 inline static void parallel_kernel(const TRaXKernelArgs& args)
 {
@@ -325,8 +827,38 @@ int main()
 	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_STACK
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif defined(TRAX_ENABLE_RR_E)
-	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA
+	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
+	mma_data_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_ORDER
+	mma_order_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_SYNC
+	mma_sync_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_FENCE
+	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_SCRATCH
+	scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_TM_BARRIER
+	tm_barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_SCRATCH
+	mma_scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_PARALLEL_NSS
+	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_SERIAL_NSS
+	{
+		const auto& args = *(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS;
+		const uint32_t frames = args.serial_frames;
+		for(uint32_t frame = 0; frame < frames; ++frame)
+		{
+			pt_pass(args, m1_framebuffer(args, frame, 2));
+			barrier();
+			NssV1::nss_run_frame_serial(args, frame & 1u);
+			barrier();
+		}
+	}
+#elif TRAX_KERNEL_NSS
+	NssV1::nss_run_frame_serial(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS, 0u);
 #elif TRAX_KERNEL_PARALLEL
 	parallel_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL
@@ -361,25 +893,68 @@ int main(int argc, char* argv[])
 	sim_config.parse(argc, argv);
 
 	const auto workload = sim_config.get_string("workload");
-	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel")
+	if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel" || workload == "parallel-nss")
 	{
 		fprintf(stderr, "Error: parallel workloads require the simulated hardware thread IDs\n");
 		return 1;
 	}
 
-    if(workload=="rr-e-core") {
-        try {
-            Arches::RREHost data(sim_config);
-            if(!sim_config.get_string("rr-dump-dir").empty())data.dump(sim_config.get_string("rr-dump-dir")+"/before");
-            data.run(sim_config.get_string("rr-dump-dir").empty()?std::string():sim_config.get_string("rr-dump-dir")+"/stages"); data.report(std::cout,data.args);
-            if(!sim_config.get_string("rr-output").empty()) {
-                std::ofstream out(sim_config.get_string("rr-output"));
-                if(!out) throw std::runtime_error("cannot open RR report"); data.report(out,data.args);
-            }
-            data.dump(sim_config.get_string("rr-dump-dir"));
-            return data.validate(data.args)?0:1;
-        } catch(const std::exception&e) {fprintf(stderr,"RR error: %s\n",e.what());return 1;}
-    }
+	if(workload == "nss")
+	{
+		try
+		{
+			const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
+			uint thread_count = max(std::thread::hardware_concurrency() - 2u, 1u);
+			set_native_barrier_threads(thread_count);
+			std::vector<std::vector<uint8_t>> owned;
+			auto upload = [&](const void* src, size_t bytes, size_t) -> void* {
+				owned.emplace_back(bytes);
+				if(bytes) std::memcpy(owned.back().data(), src, bytes);
+				return owned.back().data();
+			};
+			auto alloc_zero = [&](size_t bytes, size_t) -> void* {
+				owned.emplace_back(bytes, 0);
+				return owned.back().data();
+			};
+			TRaXKernelArgs args{};
+			const bool use_scratch = sim_config.get_int("nss-scratch") != 0;
+			NssV1Host::build_args(args.nss, assets, use_scratch ? 1u : (thread_count + 4u), false, upload, alloc_zero);
+			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u, mode=%s) on %u threads...\n",
+				args.nss.in_w, args.nss.in_h, args.nss.out_w, args.nss.out_h,
+				args.nss.pad_w, args.nss.pad_h, use_scratch ? "scratchpad" : "mem2mem", thread_count);
+			auto t0 = std::chrono::high_resolution_clock::now();
+			std::vector<std::thread> threads;
+			for(uint i = 1; i < thread_count; ++i)
+				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u, use_scratch); });
+			NssV1::nss_run_frame_serial(args, 0u, use_scratch);
+			for(auto& th : threads) th.join();
+			auto t1 = std::chrono::high_resolution_clock::now();
+			printf("Native NSS runtime: %ld ms\n",
+				(long)std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
+
+			const auto rgba = NssV1Host::linear_fp16_to_srgb_rgba8(
+				args.nss.out_colour[0], args.nss.out_w, args.nss.out_h, args.nss.exposure);
+			stbi_flip_vertically_on_write(false);
+			stbi_write_png(sim_config.get_string("nss-output").c_str(),
+				int(args.nss.out_w), int(args.nss.out_h), 4, rgba.data(), 0);
+			printf("Wrote %s\n", sim_config.get_string("nss-output").c_str());
+
+			const auto dump_dir = sim_config.get_string("nss-dump-dir");
+			if(!dump_dir.empty())
+			{
+				std::filesystem::create_directories(dump_dir);
+				std::filesystem::path dp(dump_dir);
+				NssV1Host::dump_fp16_as_f32(dp / "input_tensor.f32", args.nss.input_tensor, size_t(args.nss.pad_h) * args.nss.pad_w * 12u);
+				const auto& kL = args.nss.layers[NssV1::KPN_LAYER];
+				const auto& tL = args.nss.layers[NssV1::TEMPORAL_LAYER];
+				NssV1Host::dump_fp16_as_f32(dp / "kpn_params.f32", kL.out, size_t(kL.out_h) * kL.out_w * kL.cout);
+				NssV1Host::dump_fp16_as_f32(dp / "temporal_params.f32", tL.out, size_t(tL.out_h) * tL.out_w * tL.cout);
+				NssV1Host::dump_fp16_as_f32(dp / "out_colour_linear.f32", args.nss.out_colour[0], size_t(args.nss.out_h) * args.nss.out_w * 3u);
+			}
+			return 0;
+		}
+		catch(const std::exception& e) { fprintf(stderr, "NSS error: %s\n", e.what()); return 1; }
+	}
 
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string dataset_dir = sim_config.get_string("dataset-dir");
@@ -514,6 +1089,20 @@ int main(int argc, char* argv[])
 	generate_denoiser_buffers(args, den_tokens, den_weights);
 	args.den_tokens = den_tokens.data();
 	args.den_weights = den_weights.data();
+	//M2.6c: buffers of the -mma denoiser kernels
+	std::vector<uint16_t> den_weights_h;
+	std::vector<float> den_zero;
+	std::vector<uint8_t> den_workspace;
+	if(args.den_mma)
+	{
+		generate_denoiser_mma_weights(den_weights, den_weights_h);
+		den_zero.assign(64 * 32, 0.0f);
+		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
+		den_workspace.resize(denoiser_window_count(args) * args.den_workspace_stride);
+		args.den_weights_h = den_weights_h.data();
+		args.den_zero = den_zero.data();
+		args.den_workspace = den_workspace.data();
+	}
 
 	printf("\nStarting Traversal\n");
 	auto start = std::chrono::high_resolution_clock::now();
@@ -526,6 +1115,20 @@ int main(int argc, char* argv[])
 	auto entry = barrier_test;
 #elif TRAX_KERNEL_TEST_DEN_ARGS
 	auto entry = den_args_test;
+#elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
+	auto entry = mma_data_test;
+#elif TRAX_KERNEL_TEST_MMA_ORDER
+	auto entry = mma_order_test;
+#elif TRAX_KERNEL_TEST_MMA_SYNC
+	auto entry = mma_sync_test;
+#elif TRAX_KERNEL_TEST_MMA_FENCE
+	auto entry = mma_fence_test;
+#elif TRAX_KERNEL_TEST_SCRATCH
+	auto entry = scratch_test;
+#elif TRAX_KERNEL_TEST_TM_BARRIER
+	auto entry = tm_barrier_test;
+#elif TRAX_KERNEL_TEST_MMA_SCRATCH
+	auto entry = mma_scratch_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

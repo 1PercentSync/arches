@@ -29,13 +29,19 @@ struct MemoryRequest
 
 		FCHTHRD,
 		BARRIER, //scheduler control request/return; never forwarded to a cache or DRAM
+		MMA,     //matrix-unit descriptor request / completion return (include/mma-desc.hpp); never forwarded to a cache or DRAM
 	};
 
 	struct Flags
 	{
 		uint8_t omit_cache : 4;
 		uint8_t trigger_prefetch : 1;
-		uint8_t : 3;
+		//Matrix-unit store (M2): every cache it passes drops its copy of the sector, and DRAM sends a
+		//zero-size STORE return back once the data is written. Plain TP stores leave it 0.
+		uint8_t write_ack : 1;
+		//Store group (0 = default/PT, 1 = NSS TM group) for ByTM group barrier drain.
+		uint8_t store_group : 1;
+		uint8_t : 1;
 	};
 
 	const static uint MAX_SIZE = CACHE_SECTOR_SIZE;
