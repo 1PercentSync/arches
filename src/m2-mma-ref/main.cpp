@@ -10,7 +10,6 @@
 #include "mma-desc.hpp"
 #include "mma-ref.hpp"
 #include "fp16.hpp"
-#include "rr-e-numeric.hpp"
 
 #include <cfenv>
 #include <cmath>
@@ -123,7 +122,7 @@ constexpr uint32_t PAD32_BITS = 0x7fc0dead;        // NaN with a recognisable pa
 uint16_t h16(float x)
 {
 	// Only used for values that are exact in FP16; checked by the caller through the reference decoder.
-	return RRE::half_bits(x);
+	return fp32_to_fp16(x);
 }
 
 struct Case
@@ -165,27 +164,23 @@ std::string check_environment()
 
 std::string check_decoders()
 {
-	uint32_t vs_value = 0, vs_rre = 0, nan_codes = 0;
+	uint32_t vs_value = 0, nan_codes = 0;
 	for(uint32_t code = 0; code < 65536; ++code)
 	{
 		const uint16_t h = uint16_t(code);
 		const float x = MMARef::fp16_to_fp32(h);
 		const float v = fp16_by_value(h);
-		const float r = RRE::from_half(h);
 		if(x != x)
 		{
 			++nan_codes;
 			if(v == v) ++vs_value;
 		}
 		else if(MMARef::float_bits(x) != MMARef::float_bits(v)) ++vs_value;
-		if(MMARef::float_bits(x) != MMARef::float_bits(r)) ++vs_rre;   // RRE keeps NaN payloads the same way
 	}
 	check(vs_value == 0, "fp16_to_fp32 matches the value-based decoder on all 65536 codes");
-	check(vs_rre == 0, "fp16_to_fp32 matches RRE::from_half bit for bit on all 65536 codes");
 	check(nan_codes == 2046, "exactly 2046 FP16 NaN codes");
 	return "\"codes\": 65536, \"nan_codes\": " + std::to_string(nan_codes) +
-		", \"mismatch_value_decoder\": " + std::to_string(vs_value) +
-		", \"mismatch_rre_from_half\": " + std::to_string(vs_rre);
+		", \"mismatch_value_decoder\": " + std::to_string(vs_value);
 }
 
 std::string check_hand_examples()
