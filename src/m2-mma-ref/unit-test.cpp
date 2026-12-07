@@ -34,10 +34,12 @@ public:
 	std::vector<uint8_t> bytes;
 	uint latency;
 	uint64_t loads{0}, stores{0}, store_bytes{0}, acks{0};
+	uint64_t same_cycle_writes{0}; // more than one request in one cycle: the unit must never do that
 
 private:
 	std::deque<std::pair<uint64_t, MemoryReturn>> _pending;
 	uint64_t _cycle{0};
+	uint64_t _last_write{~0ull};
 
 public:
 	FakeMemory(size_t size, uint latency) : bytes(size, 0), latency(latency) {}
@@ -47,6 +49,8 @@ public:
 	void write_request(const MemoryRequest& r) override
 	{
 		_assert(r.paddr + r.size <= bytes.size());
+		same_cycle_writes += _last_write == _cycle;
+		_last_write = _cycle;
 		if(r.type == MemoryRequest::Type::LOAD)
 		{
 			_assert(r.size == 32 && r.paddr % 32 == 0);
@@ -101,7 +105,7 @@ struct Rig
 	FakeMemory mem;
 	UnitMMA unit;
 
-	static UnitMMA::Configuration config(uint clients, uint latency, uint macs, FakeMemory* mem, bool write_ack)
+	static UnitMMA::Configuration config(uint clients, uint latency, uint macs, FakeMemory* mem, bool write_ack, uint engines)
 	{
 		UnitMMA::Configuration c;
 		c.num_clients = clients;
@@ -111,11 +115,12 @@ struct Rig
 		c.cache = mem;
 		c.cache_port = 0;
 		c.write_ack = write_ack;
+		c.engines = engines;
 		return c;
 	}
 
-	Rig(uint clients, uint latency, uint macs, uint mem_latency = 5, size_t mem_bytes = 1 << 20, bool write_ack = true)
-		: mem(mem_bytes, mem_latency), unit(config(clients, latency, macs, &mem, write_ack))
+	Rig(uint clients, uint latency, uint macs, uint mem_latency = 5, size_t mem_bytes = 1 << 20, bool write_ack = true, uint engines = 1)
+		: mem(mem_bytes, mem_latency), unit(config(clients, latency, macs, &mem, write_ack, engines))
 	{
 		mem.simulator = &sim;
 		unit.simulator = &sim;
@@ -358,6 +363,81 @@ int main()
 		check(acks[0] == 0 && ack_cycles[0] == 0 && acks[1] == 8, "write_ack off: no acknowledgements; on: one per D store (8)");
 		check(answer[1] == answer[0] + 30 && ack_cycles[1] == 30,
 			"the answer with write_ack comes the memory latency (30) later: " + std::to_string(answer[0]) + " -> " + std::to_string(answer[1]));
+	}
+
+	// 8. Engine pool: four independent compute-bound instructions (8x8x8 at 1 multiply-add per cycle) from four
+	//    TPs. With P engines they overlap, so the total time scales close to 1/P; at most P are ever busy.
+	{
+		uint64_t total[5] = {};
+		bool busy_ok = true, port_ok = true;
+		for(uint P : {1u, 2u, 4u})
+		{
+			Rig rig(4, 4, 1, 5, 1 << 20, true, P);
+			std::vector<std::deque<MemoryRequest>> q(4);
+			for(uint p = 0; p < 4; ++p)
+			{
+				const uint64_t at = 0x10000 * (p + 1);
+				q[p].push_back(make_request(MMADesc::Fields{at, at + 0x1000, at + 0x2000, at + 0x3000, 8, 8, 8, 8, 8, 8, 8}, uint16_t(p), 1, p));
+			}
+			const auto r = rig.run(q);
+			total[P] = r.empty() ? 0 : r.back().cycle;
+			busy_ok = busy_ok && r.size() == 4 && rig.unit.log.max_busy_engines == P;
+			port_ok = port_ok && rig.mem.same_cycle_writes == 0;
+		}
+		const double s2 = double(total[1]) / total[2], s4 = double(total[1]) / total[4];
+		char text[160];
+		std::snprintf(text, sizeof(text), "4 compute-bound instructions: %llu / %llu / %llu cycles with 1 / 2 / 4 engines (speed-up %.2f, %.2f)",
+			(unsigned long long)total[1], (unsigned long long)total[2], (unsigned long long)total[4], s2, s4);
+		check(s2 > 1.8 && s2 <= 2.05 && s4 > 3.4 && s4 <= 4.1, text);
+		check(busy_ok, "at most P engines busy, and all P reached");
+		check(port_ok, "the shared L1 port never takes two requests in one cycle");
+	}
+
+	// 9. Engines in parallel stay correct: 3 engines, 4 TPs x 5 random instructions that share A and Bt (so two
+	//    engines often load the same sectors at once) and write disjoint D. The memory afterwards must equal
+	//    MMARef applied to every instruction.
+	{
+		Rng rng{0x504f4f4cull};
+		Rig rig(4, 3, 1 + rng.below(64), 12, 1 << 20, true, 3);
+		for(auto& b : rig.mem.bytes) b = uint8_t(rng.next());
+		for(uint64_t a = 0x1000; a < 0x9000; a += 2)
+		{
+			const uint16_t h = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+			std::memcpy(&rig.mem.bytes[a], &h, 2);
+		}
+		std::vector<MMADesc::Fields> all;
+		std::vector<std::deque<MemoryRequest>> q(4);
+		for(uint p = 0; p < 4; ++p)
+			for(uint t = 0; t < 5; ++t)
+			{
+				MMADesc::Fields f{};
+				f.m = 1 + rng.below(12); f.n = 1 + rng.below(12); f.k = 1 + rng.below(32);
+				f.lda = f.ldb = 32; f.ldc = f.ldd = 16;
+				f.a = 0x1000 + 2 * rng.below(8); f.bt = 0x5000 + 2 * rng.below(8);
+				const uint64_t slot = 0x20000 + 0x1000 * (p * 5 + t);
+				f.c = slot; f.d = rng.below(3) == 0 ? slot : slot + 0x800;
+				for(uint32_t i = 0; i < f.m; ++i)
+					for(uint32_t j = 0; j < f.n; ++j)
+					{
+						const float c = float(int(rng.below(2001)) - 1000) / 64.0f;
+						std::memcpy(&rig.mem.bytes[f.c + (uint64_t(i) * 16 + j) * 4], &c, 4);
+					}
+				all.push_back(f);
+				q[p].push_back(make_request(f, uint16_t(p), 1 + t, p));
+			}
+		std::vector<uint8_t> expect = rig.mem.bytes;
+		for(const auto& f : all)
+		{
+			const MMARef::Shape s{f.m, f.n, f.k, f.lda, f.ldb, f.ldc, f.ldd};
+			MMARef::mma(s, reinterpret_cast<const uint16_t*>(expect.data() + f.a), reinterpret_cast<const uint16_t*>(expect.data() + f.bt),
+				reinterpret_cast<const float*>(expect.data() + f.c), reinterpret_cast<float*>(expect.data() + f.d));
+		}
+		const auto r = rig.run(q);
+		bool statuses_ok = r.size() == 20;
+		for(const auto& x : r) statuses_ok = statuses_ok && x.status == 0;
+		check(statuses_ok && rig.mem.bytes == expect, "3 engines, 20 random instructions sharing A and Bt: memory equals MMARef applied to each");
+		check(rig.mem.same_cycle_writes == 0 && rig.sim.stores_in_flight == 0 && rig.unit.log.max_busy_engines == 3,
+			"one L1 request per cycle, stores_in_flight back to 0, all 3 engines used");
 	}
 
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");
