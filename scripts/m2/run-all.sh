@@ -27,7 +27,7 @@ step()
 }
 
 step configure cmake -S "$ROOT" -B "$OUT/build" -DCMAKE_BUILD_TYPE=Release -DARCHES_RUNTIME_ROOT="$OUT/runtime"
-step build cmake --build "$OUT/build" --parallel 8 --target arches m2-mma-ref-test m2-mma-unit-test
+step build cmake --build "$OUT/build" --parallel 8 --target arches m2-mma-ref-test m2-mma-unit-test m1-phase7-plan
 if [ ${#failed[@]} -ne 0 ]; then echo "build failed, stopping"; exit 1; fi
 step ref-test "$OUT/runtime/release/m2-mma-ref-test" "$OUT/ref-test.json"
 step unit-test "$OUT/runtime/release/m2-mma-unit-test"
