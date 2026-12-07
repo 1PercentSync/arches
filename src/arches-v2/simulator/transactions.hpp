@@ -29,6 +29,7 @@ struct MemoryRequest
 
 		FCHTHRD,
 		BARRIER, //scheduler control request/return; never forwarded to a cache or DRAM
+		MMA,     //matrix-unit descriptor request / completion return (include/mma-desc.hpp); never forwarded to a cache or DRAM
 	};
 
 	struct Flags

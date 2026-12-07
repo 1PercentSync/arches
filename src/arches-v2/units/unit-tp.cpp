@@ -1,4 +1,7 @@
 #include "unit-tp.hpp"
+#include "mma-desc.hpp"
+
+#include <cstdlib>
 
 namespace Arches {
 namespace Units {
@@ -130,6 +133,14 @@ uint8_t UnitTP::_check_dependancies(uint thread_id)
 			if(thread.float_regs_pending[i]) return thread.float_regs_pending[i];
 	}
 
+	//mma reads its descriptor from six consecutive integer registers starting at rs1 (include/mma-desc.hpp).
+	//The I-type case below only checks rs1, so wait here until none of the six is pending.
+	if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
+	{
+		for(uint i = instr.rs1; i < instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
+			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
+	}
+
 	uint8_t* dst_pending = instr_info.dst_reg_type == ISA::RISCV::RegFile::INT ? thread.int_regs_pending : thread.float_regs_pending;
 	uint8_t* src_pending = instr_info.src_reg_type == ISA::RISCV::RegFile::INT ? thread.int_regs_pending : thread.float_regs_pending;
 
@@ -256,8 +267,10 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		else if(thread.instr_info.exec_type == ISA::RISCV::ExecType::MEMORY)
 		{
 			//U-type custom requests (fchthrd, barrier) carry no base register: the rs1 bits are part of
-			//the immediate, so they always go to a unit. Everything else may target the thread stack.
-			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
+			//the immediate, so they always go to a unit. mma always goes to its unit too: a bad address in
+			//its descriptor is answered with a status, not treated as a stack access. Everything else may
+			//target the thread stack.
+			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
 			if(to_unit)
 			{
 				//check for pipline hazard
@@ -414,6 +427,12 @@ void UnitTP::clock_fall()
 				thread.barrier_waiting = true;
 
 			UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
+			if(!mem)
+			{
+				//e.g. an mma issued while no matrix unit is configured
+				printf("No unit attached for instruction type %s at pc 0x%llx\n", ISA::RISCV::InstructionTypeNameDatabase::get_instance()[thread.instr_info.instr_type].c_str(), (unsigned long long)thread.pc);
+				std::abort();
+			}
 			mem->write_request(req);
 		}
 		else

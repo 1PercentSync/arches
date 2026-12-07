@@ -1,4 +1,5 @@
-// M2.2: independent checks for the host matrix-multiply-accumulate reference (include/mma-ref.hpp).
+// M2 host checks: the matrix-multiply-accumulate reference (include/mma-ref.hpp) and the mma descriptor
+// format (include/mma-desc.hpp).
 //
 //   m2-mma-ref-test [summary.json]
 //
@@ -6,6 +7,7 @@
 // The checksums depend only on the fixed seeds and the contract, so builds with different compilers
 // must print the same values.
 
+#include "mma-desc.hpp"
 #include "mma-ref.hpp"
 #include "rr-e-numeric.hpp"
 
@@ -387,6 +389,82 @@ std::string check_random(Kind kind, uint64_t seed, uint32_t cases)
 
 }
 
+// M2.3b: descriptor format of the mma instruction (include/mma-desc.hpp).
+static_assert(uint32_t(MMADesc::Status::BadShape) == uint32_t(Status::BadShape), "status codes 1-3 mirror MMARef::Status");
+static_assert(uint32_t(MMADesc::Status::BadStride) == uint32_t(Status::BadStride), "status codes 1-3 mirror MMARef::Status");
+static_assert(uint32_t(MMADesc::Status::BadAlias) == uint32_t(Status::BadAlias), "status codes 1-3 mirror MMARef::Status");
+static_assert(MMADesc::PAYLOAD_BYTES <= 32, "descriptor must fit one 32-byte request payload");
+
+std::string check_descriptor()
+{
+	int passed = 0, total = 0;
+	auto expect = [&](bool ok, const std::string& what) { ++total; passed += ok; check(ok, "descriptor: " + what); };
+
+	// Fixed example: every field at its documented bit / byte position.
+	const MMADesc::Fields f{0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u, 0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e};
+	uint64_t r[MMADesc::REGISTERS];
+	MMADesc::to_registers(f, r);
+	expect(r[0] == 0x11223344u && r[1] == 0x55667788u && r[2] == 0x99aabbccu && r[3] == 0xddeeff00u, "address registers");
+	expect(r[4] == 0x0708050603040102ull, "ld register: lda | ldb<<16 | ldc<<32 | ldd<<48");
+	expect(r[5] == 0x00000d0e0b0c090aull, "shape register: m | n<<16 | k<<32");
+	uint8_t payload[MMADesc::PAYLOAD_BYTES];
+	const uint64_t vaddr = MMADesc::to_payload(MMADesc::from_registers(r), payload);
+	const uint8_t want[MMADesc::PAYLOAD_BYTES] = {0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa, 0x99, 0x00, 0xff, 0xee, 0xdd,
+		0x02, 0x01, 0x04, 0x03, 0x06, 0x05, 0x08, 0x07, 0x0a, 0x09, 0x0c, 0x0b, 0x0e, 0x0d, 0x00};
+	expect(std::memcmp(payload, want, sizeof(want)) == 0, "payload bytes, little-endian, flags 0");
+	expect(vaddr == f.a, "vaddr is A");
+
+	// Bits 48..63 of the shape register are ignored.
+	r[5] |= 0xffff000000000000ull;
+	const MMADesc::Fields g = MMADesc::from_registers(r);
+	expect(g.m == f.m && g.n == f.n && g.k == f.k, "shape register high bits ignored");
+
+	// Any address above 4 GB: vaddr 0 and the range flag.
+	for(int which = 0; which < 4; ++which)
+	{
+		MMADesc::Fields h = f;
+		uint64_t* addresses[4] = {&h.a, &h.bt, &h.c, &h.d};
+		*addresses[which] = 0x100000000ull + 64;
+		uint8_t flags = 0;
+		const uint64_t v = MMADesc::to_payload(h, payload);
+		MMADesc::from_payload(payload, flags);
+		expect(v == 0 && flags == MMADesc::FLAG_ADDRESS_RANGE, "address " + std::to_string(which) + " above 4 GB sets the flag");
+	}
+
+	// 16-bit field limit on the kernel side.
+	MMADesc::Fields big = f;
+	big.ldd = 0x10000;
+	expect(!MMADesc::fits_registers(big), "ld of 65536 does not fit");
+	big = f;
+	big.k = 0xffff;
+	expect(MMADesc::fits_registers(big), "k of 65535 fits");
+
+	// Random round trip registers -> fields -> payload -> fields.
+	Rng rng{0x4d4d4144ull};
+	uint32_t round_trip_bad = 0;
+	for(int t = 0; t < 100000; ++t)
+	{
+		MMADesc::Fields x{uint32_t(rng.next()), uint32_t(rng.next()), uint32_t(rng.next()), uint32_t(rng.next()),
+			rng.below(65536), rng.below(65536), rng.below(65536), rng.below(65536), rng.below(65536), rng.below(65536), rng.below(65536)};
+		uint64_t rr[MMADesc::REGISTERS];
+		MMADesc::to_registers(x, rr);
+		uint8_t flags = 0xff;
+		MMADesc::to_payload(MMADesc::from_registers(rr), payload);
+		const MMADesc::Fields y = MMADesc::from_payload(payload, flags);
+		round_trip_bad += !(flags == 0 && y.a == x.a && y.bt == x.bt && y.c == x.c && y.d == x.d && y.lda == x.lda && y.ldb == x.ldb &&
+			y.ldc == x.ldc && y.ldd == x.ldd && y.m == x.m && y.n == x.n && y.k == x.k);
+	}
+	expect(round_trip_bad == 0, "100000 random round trips");
+
+	// Instruction word: custom-0 opcode, funct3 1, rd and rs1 in place, imm 0.
+	const uint32_t w = MMADesc::encode(5, 10);   // mma t0, a0
+	expect(w == 0x0005128bu && (w & 0x7f) == 0x0b && ((w >> 12) & 7) == 1 && ((w >> 7) & 31) == 5 && ((w >> 15) & 31) == 10 && (w >> 20) == 0, "encode(t0, a0) = 0x0005128b");
+
+	char word[16];
+	std::snprintf(word, sizeof(word), "0x%08x", w);
+	return "\"passed\": " + std::to_string(passed) + ", \"total\": " + std::to_string(total) + ", \"word_mma_t0_a0\": \"" + word + "\"";
+}
+
 int main(int argc, char** argv)
 {
 	std::ostringstream json;
@@ -398,6 +476,7 @@ int main(int argc, char** argv)
 	json << "  \"random_small_int\": {" << check_random(Kind::SmallInt, 0x4d322e32ull, 200) << "},\n";
 	json << "  \"random_narrow\": {" << check_random(Kind::Narrow, 0x4e415252ull, 200) << "},\n";
 	json << "  \"random_wide\": {" << check_random(Kind::Wide, 0x57494445ull, 200) << "},\n";
+	json << "  \"mma_descriptor\": {" << check_descriptor() << "},\n";
 	json << "  \"failures\": " << failures << "\n}\n";
 
 	std::fputs(json.str().c_str(), stdout);

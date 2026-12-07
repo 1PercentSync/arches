@@ -1,5 +1,9 @@
 #pragma once
 #include "stdafx.hpp"
+#include "mma-desc.hpp"
+#ifndef __riscv
+#include "mma-ref.hpp" //native runs compute mma() with the host reference
+#endif
 
 #ifndef __riscv
 #include <mutex>
@@ -96,6 +100,50 @@ uint32_t inline barrier()
 		_native_barrier_cv.wait(lock, [&] { return _native_barrier_generation != generation; });
 	}
 	return _native_barrier_generation;
+#endif
+}
+
+//Matrix multiply-accumulate D = A x B + C on the TM's matrix unit (M2). Formats: include/mma-desc.hpp;
+//numeric contract: include/mma-ref.hpp. A and Bt hold FP16 bit patterns, C and D are FP32, all in global
+//memory (not on the thread stack). Asynchronous: the call returns once the instruction has issued and the
+//returned status is still pending; pass it to mma_wait() before reading D.
+//A value that does not fit its 16-bit descriptor field returns FieldOverflow without issuing.
+inline uint32_t mma(const uint16_t* a, const uint16_t* bt, const float* c, float* d,
+	uint32_t m, uint32_t n, uint32_t k, uint32_t lda, uint32_t ldb, uint32_t ldc, uint32_t ldd)
+{
+	const MMADesc::Fields f{uint64_t(uintptr_t(a)), uint64_t(uintptr_t(bt)), uint64_t(uintptr_t(c)), uint64_t(uintptr_t(d)), lda, ldb, ldc, ldd, m, n, k};
+	if(!MMADesc::fits_registers(f)) return uint32_t(MMADesc::Status::FieldOverflow);
+#ifdef __riscv
+	uint64_t r[MMADesc::REGISTERS];
+	MMADesc::to_registers(f, r);
+	//The descriptor must sit in six consecutive registers starting at rs1; a0..a5 are x10..x15.
+	register uint64_t r0 asm("a0") = r[0];
+	register uint64_t r1 asm("a1") = r[1];
+	register uint64_t r2 asm("a2") = r[2];
+	register uint64_t r3 asm("a3") = r[3];
+	register uint64_t r4 asm("a4") = r[4];
+	register uint64_t r5 asm("a5") = r[5];
+	uint32_t status;
+	//custom-0, funct3 1, I-type, imm 0. "memory": stores to A, Bt, C stay before it, loads of D stay after mma_wait.
+	asm volatile(".insn i 0x0b, 1, %0, %1, 0\n\t" : "=r" (status) : "r" (r0), "r" (r1), "r" (r2), "r" (r3), "r" (r4), "r" (r5) : "memory");
+	return status;
+#else
+	const MMARef::Shape s{m, n, k, lda, ldb, ldc, ldd};
+	return uint32_t(MMARef::mma(s, a, bt, c, d));
+#endif
+}
+
+//Waits for an earlier mma and returns its status (MMADesc::Status). The move reads the status register,
+//so the TP holds this thread until the matrix unit has answered; in-order issue then keeps every later
+//load of D behind it.
+inline uint32_t mma_wait(uint32_t status)
+{
+#ifdef __riscv
+	uint32_t result;
+	asm volatile("mv %0, %1\n\t" : "=r" (result) : "r" (status) : "memory");
+	return result;
+#else
+	return status;
 #endif
 }
 

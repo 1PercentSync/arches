@@ -1,0 +1,136 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+
+// Descriptor format of the M2 matrix multiply-accumulate instruction (mma).
+//
+// Encoding: custom-0 (opcode 0x0b), funct3 = 1, I-type: mma rd, rs1, imm   (imm is reserved and must be 0)
+//   assembler: .insn i 0x0b, 1, rd, rs1, 0
+//
+// The descriptor lives in six consecutive integer registers starting at rs1:
+//   x[rs1+0] = address of A    (M x K FP16, row-major)
+//   x[rs1+1] = address of Bt   (N x K FP16, row-major; B stored column-major)
+//   x[rs1+2] = address of C    (M x N FP32, row-major)
+//   x[rs1+3] = address of D    (M x N FP32, row-major)
+//   x[rs1+4] = lda | ldb << 16 | ldc << 32 | ldd << 48   (elements, 16 bits each)
+//   x[rs1+5] = m   | n   << 16 | k   << 32               (16 bits each, bits 48..63 ignored)
+// The numeric contract is the one of include/mma-ref.hpp. rd receives a 32-bit completion status
+// (Status below) when the matrix unit has finished; until then rd is pending like a load destination.
+//
+// The simulator packs the descriptor into one MemoryRequest payload (little-endian, PAYLOAD_BYTES):
+//   [0..15] A, Bt, C, D as uint32   [16..23] lda, ldb, ldc, ldd as uint16
+//   [24..29] m, n, k as uint16      [30] flags (bit 0: some address does not fit in 32 bits)
+// This header only defines the format; it contains no arithmetic and no timing.
+
+namespace MMADesc {
+
+constexpr uint32_t FUNCT3 = 1;
+constexpr uint32_t REGISTERS = 6;
+constexpr uint32_t PAYLOAD_BYTES = 31;
+constexpr uint8_t FLAG_ADDRESS_RANGE = 0x1;
+
+enum class Status : uint32_t
+{
+	Ok = 0,
+	BadShape = 1,       // m, n or k is zero           (same meaning as MMARef::Status)
+	BadStride = 2,      // some ld is below its row     (same meaning as MMARef::Status)
+	BadAlias = 3,       // illegal overlap of D         (same meaning as MMARef::Status)
+	TooLarge = 4,       // m, n or k above the unit's maximum tile
+	BadAddress = 5,     // an address does not fit in 32 bits (this includes the thread stack region)
+	FieldOverflow = 6,  // software side only: a value does not fit its 16-bit descriptor field
+};
+
+struct Fields
+{
+	uint64_t a, bt, c, d;
+	uint32_t lda, ldb, ldc, ldd;
+	uint32_t m, n, k;
+};
+
+// Kernel side: true when every ld, m, n, k fits in 16 bits, i.e. to_registers loses nothing.
+inline bool fits_registers(const Fields& f)
+{
+	const uint32_t values[7] = {f.lda, f.ldb, f.ldc, f.ldd, f.m, f.n, f.k};
+	for(uint32_t v : values)
+		if(v > 0xffffu) return false;
+	return true;
+}
+
+inline void to_registers(const Fields& f, uint64_t r[REGISTERS])
+{
+	r[0] = f.a;
+	r[1] = f.bt;
+	r[2] = f.c;
+	r[3] = f.d;
+	r[4] = uint64_t(f.lda & 0xffffu) | uint64_t(f.ldb & 0xffffu) << 16 | uint64_t(f.ldc & 0xffffu) << 32 | uint64_t(f.ldd & 0xffffu) << 48;
+	r[5] = uint64_t(f.m & 0xffffu) | uint64_t(f.n & 0xffffu) << 16 | uint64_t(f.k & 0xffffu) << 32;
+}
+
+inline Fields from_registers(const uint64_t r[REGISTERS])
+{
+	Fields f;
+	f.a = r[0];
+	f.bt = r[1];
+	f.c = r[2];
+	f.d = r[3];
+	f.lda = uint32_t(r[4]) & 0xffffu;
+	f.ldb = uint32_t(r[4] >> 16) & 0xffffu;
+	f.ldc = uint32_t(r[4] >> 32) & 0xffffu;
+	f.ldd = uint32_t(r[4] >> 48) & 0xffffu;
+	f.m = uint32_t(r[5]) & 0xffffu;
+	f.n = uint32_t(r[5] >> 16) & 0xffffu;
+	f.k = uint32_t(r[5] >> 32) & 0xffffu;
+	return f;
+}
+
+namespace Detail {
+inline void put32(uint8_t* p, uint32_t v) { for(int i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * i)); }
+inline void put16(uint8_t* p, uint32_t v) { p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); }
+inline uint32_t get32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+inline uint32_t get16(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8; }
+}
+
+// Simulator side: writes the payload and returns the address to use as the request's vaddr.
+// That is A when every address fits in 32 bits, otherwise 0 with FLAG_ADDRESS_RANGE set, so the
+// request still reaches the matrix unit, which then answers BadAddress.
+inline uint64_t to_payload(const Fields& f, uint8_t payload[PAYLOAD_BYTES])
+{
+	const uint64_t addresses[4] = {f.a, f.bt, f.c, f.d};
+	uint8_t flags = 0;
+	for(int i = 0; i < 4; ++i)
+	{
+		if(addresses[i] > 0xffffffffull) flags |= FLAG_ADDRESS_RANGE;
+		Detail::put32(payload + 4 * i, uint32_t(addresses[i]));
+	}
+	const uint32_t halves[7] = {f.lda, f.ldb, f.ldc, f.ldd, f.m, f.n, f.k};
+	for(int i = 0; i < 7; ++i) Detail::put16(payload + 16 + 2 * i, halves[i]);
+	payload[30] = flags;
+	return flags ? 0 : f.a;
+}
+
+// Matrix-unit side.
+inline Fields from_payload(const uint8_t payload[PAYLOAD_BYTES], uint8_t& flags)
+{
+	Fields f;
+	f.a = Detail::get32(payload + 0);
+	f.bt = Detail::get32(payload + 4);
+	f.c = Detail::get32(payload + 8);
+	f.d = Detail::get32(payload + 12);
+	f.lda = Detail::get16(payload + 16);
+	f.ldb = Detail::get16(payload + 18);
+	f.ldc = Detail::get16(payload + 20);
+	f.ldd = Detail::get16(payload + 22);
+	f.m = Detail::get16(payload + 24);
+	f.n = Detail::get16(payload + 26);
+	f.k = Detail::get16(payload + 28);
+	flags = payload[30];
+	return f;
+}
+
+// 32-bit instruction word, for tests and disassembly checks.
+inline uint32_t encode(uint32_t rd, uint32_t rs1)
+{
+	return (rs1 & 31u) << 15 | FUNCT3 << 12 | (rd & 31u) << 7 | 0x0bu;
+}
+
+}

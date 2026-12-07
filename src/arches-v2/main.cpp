@@ -8,6 +8,7 @@
 #include "units/unit-texture.hpp"
 #include "rr-e-host.hpp"
 #include "m1-metrics.hpp"
+#include "mma-desc.hpp"
 
 #include <bit>
 #include <filesystem>
@@ -117,7 +118,22 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 const static InstructionInfo isa_custom0_funct3[8] =
 {
 	InstructionInfo(0x0, META_DECL{return isa_custom0_000_imm[instr.u.imm_31_12 >> 3]; }),
-	InstructionInfo(0x1, IMPL_NONE),
+	InstructionInfo(0x1, "mma", InstrType::CUSTOM8, Encoding::I, RegFile::INT, MEM_REQ_DECL
+	{
+		//Matrix multiply-accumulate (M2). The descriptor is read from x[rs1] .. x[rs1+5] at issue and
+		//travels in the request payload; rd receives the matrix unit's completion status (include/mma-desc.hpp).
+		_assert(instr.i.rs1 + MMADesc::REGISTERS <= 32);
+		uint64_t regs[MMADesc::REGISTERS];
+		for(uint i = 0; i < MMADesc::REGISTERS; ++i)
+			regs[i] = unit->int_regs->registers[instr.i.rs1 + i].u64;
+
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::MMA;
+		req.size = MMADesc::PAYLOAD_BYTES;
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = MMADesc::to_payload(MMADesc::from_registers(regs), req.data);
+		return req;
+	}),
 	InstructionInfo(0x2, IMPL_NONE),
 	InstructionInfo(0x3, IMPL_NONE),
 	InstructionInfo(0x4, IMPL_NONE),
@@ -689,6 +705,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM5] = "BARRIER";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM6] = "MARKWORK";
 	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM7] = "TRACERAY";
+	ISA::RISCV::InstructionTypeNameDatabase::get_instance()[ISA::RISCV::InstrType::CUSTOM8] = "MMA";
 	ISA::RISCV::isa[ISA::RISCV::CUSTOM_OPCODE0] = ISA::RISCV::TRaX::custom0;
 
 	uint num_sfus = static_cast<uint>(ISA::RISCV::InstrType::NUM_TYPES) * num_tms;
