@@ -584,6 +584,211 @@ inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile
 	}
 }
 
+// Stage 2 (M2.7 scratchpad path): TM-cooperative 3x3 Conv2d using 64 KB TM scratchpad + tm_barrier().
+// Layout inside scratch_base() (56 KB <= 64 KB, every region 128-byte aligned):
+//   [0,     49152): 4 concurrent tiles x 12 KB (per tile g: A[g] 4 KB + D[g] 8 KB), feeding 4 MMA engines
+//   [49152, 57344): shared Bt weight chunk (64 x 64 FP16 = 8 KB), reused by all 4 tiles in the TM
+// All 4 operands (A, Bt, C/null, D) stay 100% in scratchpad during GEMM -> zero L1/DRAM workspace traffic.
+constexpr uint32_t SCRATCH_TILES_PER_TM = 4u;
+constexpr uint32_t SCRATCH_BT_OFFSET    = SCRATCH_TILES_PER_TM * WS_STRIDE; // 49152 B
+constexpr uint32_t SCRATCH_BT_BYTES     = N_TILE * K_TILE * sizeof(uint16_t); // 8192 B
+static_assert(SCRATCH_BT_OFFSET + SCRATCH_BT_BYTES <= Scratchpad::BYTES, "NSS scratchpad layout exceeds 64 KB");
+
+__attribute__((noinline))
+inline void nss_conv_layer_scratch(
+	const Args& a, uint32_t layer_idx,
+	uint32_t tm_rank, uint32_t num_nss_tms,
+	uint32_t tm_lane, uint32_t tm_workers)
+{
+	static constexpr int8_t kTapDy[9] = {-1, -1, -1,  0, 0, 0,  1, 1, 1};
+	static constexpr int8_t kTapDx[9] = {-1,  0,  1, -1, 0, 1, -1, 0, 1};
+
+	const LayerDesc& L = a.layers[layer_idx];
+	const uint32_t total_px = L.out_w * L.out_h;
+	const uint32_t total_tiles = (total_px + M_TILE - 1u) / M_TILE;
+	if(tm_rank >= total_tiles) return;
+
+	uint8_t* sb = scratch_base();
+	uint16_t* sb_bt = reinterpret_cast<uint16_t*>(sb + SCRATCH_BT_OFFSET);
+
+	const uint32_t cin = L.cin0 + L.cin1;
+	const uint32_t cout = L.cout;
+	const uint32_t k_total = 9u * cin;
+	const uint32_t taps_per_chunk = K_TILE / cin; // >= 1 since cin <= 64
+	const uint32_t cin0_q = L.cin0 >> 2;
+	const uint32_t cin1_q = L.cin1 >> 2;
+	const uint32_t cin_q  = cin >> 2;
+	const int32_t eff_w = int32_t(L.upsample2x ? L.in_w * 2u : L.in_w);
+	const int32_t eff_h = int32_t(L.upsample2x ? L.in_h * 2u : L.in_h);
+	const int32_t stride_i = int32_t(L.stride);
+
+	// Spread tiles TM-first across all NSS TMs so small layers utilize every TM evenly.
+	// Every thread in this TM sees the exact same tm_rank -> exact same batch and tm_barrier() count.
+	const uint32_t tile_step = SCRATCH_TILES_PER_TM * num_nss_tms;
+	const uint32_t issuer_stride = (tm_workers >= SCRATCH_TILES_PER_TM) ? (tm_workers / SCRATCH_TILES_PER_TM) : 0u;
+
+	for(uint32_t base_tile = tm_rank; base_tile < total_tiles; base_tile += tile_step)
+	{
+		uint32_t t_px0[SCRATCH_TILES_PER_TM];
+		uint32_t t_mrem[SCRATCH_TILES_PER_TM];
+		for(uint32_t g = 0; g < SCRATCH_TILES_PER_TM; ++g)
+		{
+			const uint32_t tidx = base_tile + g * num_nss_tms;
+			if(tidx < total_tiles)
+			{
+				const uint32_t px0 = tidx * M_TILE;
+				t_px0[g] = px0;
+				t_mrem[g] = (total_px - px0 < M_TILE) ? (total_px - px0) : M_TILE;
+			}
+			else
+			{
+				t_px0[g] = 0u;
+				t_mrem[g] = 0u;
+			}
+		}
+
+		for(uint32_t tap0 = 0; tap0 < 9u; tap0 += taps_per_chunk)
+		{
+			const uint32_t tap_end = (tap0 + taps_per_chunk < 9u) ? (tap0 + taps_per_chunk) : 9u;
+			const uint32_t k0 = tap0 * cin;
+			const uint32_t k_rem = (tap_end - tap0) * cin;
+			const uint32_t k_rem_q = k_rem >> 2;
+
+			// 1. Cooperative load of shared Bt chunk [cout, k_rem] into scratchpad (64-bit chunks)
+			const uint32_t bt_q_total = cout * k_rem_q;
+			for(uint32_t qi = tm_lane; qi < bt_q_total; qi += tm_workers)
+			{
+				const uint32_t n = qi / k_rem_q;
+				const uint32_t qk = qi - n * k_rem_q;
+				const uint64_t* src64 = reinterpret_cast<const uint64_t*>(L.bt + size_t(n) * k_total + k0);
+				uint64_t* dst64 = reinterpret_cast<uint64_t*>(sb_bt + size_t(n) * k_rem);
+				dst64[qk] = src64[qk];
+			}
+
+			// 2. Cooperative im2col for all 4 tiles into scratch_a[0..3] (up to 128 pixel rows)
+			for(uint32_t row = tm_lane; row < SCRATCH_TILES_PER_TM * M_TILE; row += tm_workers)
+			{
+				const uint32_t g = row / M_TILE;
+				const uint32_t mi = row - g * M_TILE;
+				if(mi >= t_mrem[g]) continue;
+
+				const uint32_t p = t_px0[g] + mi;
+				const int32_t bx = int32_t(p % L.out_w) * stride_i;
+				const int32_t by = int32_t(p / L.out_w) * stride_i;
+				uint64_t* dst64 = reinterpret_cast<uint64_t*>(sb + size_t(g) * WS_STRIDE + size_t(mi) * k_rem * sizeof(uint16_t));
+
+				for(uint32_t tap = tap0; tap < tap_end; ++tap)
+				{
+					const int32_t iy = by + kTapDy[tap];
+					const int32_t ix = bx + kTapDx[tap];
+					if(ix < 0 || ix >= eff_w || iy < 0 || iy >= eff_h)
+					{
+						volatile uint64_t* z = dst64;
+						for(uint32_t q = 0; q < cin_q; ++q) z[q] = 0ull;
+						dst64 += cin_q;
+					}
+					else
+					{
+						const int32_t sx = L.upsample2x ? (ix >> 1) : ix;
+						const int32_t sy = L.upsample2x ? (iy >> 1) : iy;
+						const uint64_t* s0 = reinterpret_cast<const uint64_t*>(
+							L.in0 + (size_t(sy) * L.in_w + uint32_t(sx)) * L.cin0);
+						uint32_t q = 0;
+						for(; q + 8u <= cin0_q; q += 8u)
+						{
+							const uint64_t v0 = s0[q], v1 = s0[q+1], v2 = s0[q+2], v3 = s0[q+3];
+							const uint64_t v4 = s0[q+4], v5 = s0[q+5], v6 = s0[q+6], v7 = s0[q+7];
+							dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+							dst64[4] = v4; dst64[5] = v5; dst64[6] = v6; dst64[7] = v7;
+							dst64 += 8;
+						}
+						for(; q + 4u <= cin0_q; q += 4u)
+						{
+							const uint64_t v0 = s0[q], v1 = s0[q+1], v2 = s0[q+2], v3 = s0[q+3];
+							dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+							dst64 += 4;
+						}
+						for(; q < cin0_q; ++q) *dst64++ = s0[q];
+						if(cin1_q)
+						{
+							const uint64_t* s1 = reinterpret_cast<const uint64_t*>(
+								L.in1 + (size_t(iy) * uint32_t(eff_w) + uint32_t(ix)) * L.cin1);
+							for(uint32_t q1 = 0; q1 < cin1_q; q1 += 8u)
+							{
+								const uint64_t v0 = s1[q1], v1 = s1[q1+1], v2 = s1[q1+2], v3 = s1[q1+3];
+								const uint64_t v4 = s1[q1+4], v5 = s1[q1+5], v6 = s1[q1+6], v7 = s1[q1+7];
+								dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+								dst64[4] = v4; dst64[5] = v5; dst64[6] = v6; dst64[7] = v7;
+								dst64 += 8;
+							}
+						}
+					}
+				}
+			}
+
+			tm_barrier();
+
+			// 3. Issue up to 4 concurrent mma() calls on separate TPs to feed all 4 MMA engines
+			if(issuer_stride > 0u)
+			{
+				for(uint32_t g = 0; g < SCRATCH_TILES_PER_TM; ++g)
+				{
+					if(tm_lane == g * issuer_stride && t_mrem[g] > 0u)
+					{
+						const uint16_t* a_ptr = reinterpret_cast<const uint16_t*>(sb + size_t(g) * WS_STRIDE);
+						float* d_ptr = reinterpret_cast<float*>(sb + size_t(g) * WS_STRIDE + WS_A_BYTES);
+						const float* c_ptr = (tap0 == 0u) ? nullptr : d_ptr;
+						const uint32_t st = mma(a_ptr, sb_bt, c_ptr, d_ptr,
+							t_mrem[g], cout, k_rem, k_rem, k_rem, cout, cout);
+						mma_wait(st);
+					}
+				}
+			}
+			else if(tm_lane == 0u)
+			{
+				for(uint32_t g = 0; g < SCRATCH_TILES_PER_TM; ++g)
+				{
+					if(t_mrem[g] == 0u) continue;
+					const uint16_t* a_ptr = reinterpret_cast<const uint16_t*>(sb + size_t(g) * WS_STRIDE);
+					float* d_ptr = reinterpret_cast<float*>(sb + size_t(g) * WS_STRIDE + WS_A_BYTES);
+					const float* c_ptr = (tap0 == 0u) ? nullptr : d_ptr;
+					const uint32_t st = mma(a_ptr, sb_bt, c_ptr, d_ptr,
+						t_mrem[g], cout, k_rem, k_rem, k_rem, cout, cout);
+					mma_wait(st);
+				}
+			}
+
+			tm_barrier();
+		}
+
+		// 4. Cooperative epilogue: read D from scratchpad, add bias + ReLU/Sigmoid, write FP16 global output
+		for(uint32_t row = tm_lane; row < SCRATCH_TILES_PER_TM * M_TILE; row += tm_workers)
+		{
+			const uint32_t g = row / M_TILE;
+			const uint32_t mi = row - g * M_TILE;
+			if(mi >= t_mrem[g]) continue;
+
+			const float* d_row = reinterpret_cast<const float*>(sb + size_t(g) * WS_STRIDE + WS_A_BYTES) + size_t(mi) * cout;
+			uint64_t* out64 = reinterpret_cast<uint64_t*>(L.out + size_t(t_px0[g] + mi) * cout);
+			for(uint32_t ni = 0; ni < cout; ni += 4u)
+			{
+				uint16_t h[4];
+				for(uint32_t j = 0; j < 4u; ++j)
+				{
+					float val = d_row[ni + j] + L.bias[ni + j];
+					if(L.activation == 0u) val = val > 0.0f ? val : 0.0f;
+					else val = fast_sigmoid(val);
+					h[j] = fp32_to_fp16(val);
+				}
+				out64[ni >> 2] = uint64_t(h[0]) | (uint64_t(h[1]) << 16) |
+					(uint64_t(h[2]) << 32) | (uint64_t(h[3]) << 48);
+			}
+		}
+
+		tm_barrier();
+	}
+}
+
 // Stage 3: NSS v1 Low PostProcess (4-tap sparse 2x2 KPN + bilinear history warp + temporal blend)
 __attribute__((noinline))
 inline void nss_postprocess_pixel(const Args& a, uint16_t* out_colour, uint32_t idx)
@@ -728,10 +933,16 @@ inline uint32_t nss_thread_ws_slot(const TRaXKernelArgs& args)
 template <typename SyncFn>
 inline void nss_run_frame_strided(
 	const TRaXKernelArgs& args, uint32_t out_slot,
-	uint32_t first, uint32_t stride, SyncFn sync)
+	uint32_t first, uint32_t stride, SyncFn sync,
+	uint32_t tm_rank = 0u, uint32_t num_nss_tms = 1u,
+	uint32_t tm_lane = 0u, uint32_t tm_workers = 1u,
+	bool use_scratch = false)
 {
 	const Args& a = args.nss;
-	const uint32_t ws_slot = nss_thread_ws_slot(args);
+#if TRAX_NSS_SCRATCH
+	use_scratch = true;
+#endif
+	const uint32_t ws_slot = use_scratch ? 0u : nss_thread_ws_slot(args);
 
 	// 1. PreProcess
 	const uint32_t pre_count = a.pad_w * a.pad_h;
@@ -742,10 +953,17 @@ inline void nss_run_frame_strided(
 	// 2. 14-layer AutoEncoderV1 on UnitMMA
 	for(uint32_t layer = 0; layer < NUM_LAYERS; ++layer)
 	{
-		const LayerDesc& L = a.layers[layer];
-		const uint32_t tiles = (L.out_w * L.out_h + M_TILE - 1u) / M_TILE;
-		for(uint32_t t = first; t < tiles; t += stride)
-			nss_conv_layer_tile(a, layer, t, ws_slot);
+		if(use_scratch)
+		{
+			nss_conv_layer_scratch(a, layer, tm_rank, num_nss_tms, tm_lane, tm_workers);
+		}
+		else
+		{
+			const LayerDesc& L = a.layers[layer];
+			const uint32_t tiles = (L.out_w * L.out_h + M_TILE - 1u) / M_TILE;
+			for(uint32_t t = first; t < tiles; t += stride)
+				nss_conv_layer_tile(a, layer, t, ws_slot);
+		}
 		sync();
 	}
 
@@ -757,18 +975,34 @@ inline void nss_run_frame_strided(
 }
 
 // Standalone / serial entry: on RISC-V uses TM-first strided distribution (eliminating fchthrd()
-// atomic contention and spreading small layers evenly across all TMs); natively uses fchthrd().
-inline void nss_run_frame_serial(const TRaXKernelArgs& args, uint32_t out_slot)
+// atomic contention and spreading small layers evenly across all TMs); natively supports both paths.
+inline void nss_run_frame_serial(const TRaXKernelArgs& args, uint32_t out_slot, bool use_scratch = false)
 {
 #ifdef __riscv
 	const auto& layout = args.parallel_layout;
 	const uint32_t id = thrdid();
 	const uint32_t tm = tm_index(id);
 	const uint32_t lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
+	const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
 	const uint32_t first = lane * layout.num_tms + tm;
 	const uint32_t stride = layout.worker_count();
-	nss_run_frame_strided(args, out_slot, first, stride, []() { barrier(); });
+	nss_run_frame_strided(args, out_slot, first, stride, []() { barrier(); },
+		tm, layout.num_tms, lane, tm_workers, use_scratch);
 #else
+	if(use_scratch)
+	{
+		const uint32_t id = thrdid();
+		const uint32_t tm = tm_index(id);
+		const uint32_t lane = tp_index(id);
+		const uint32_t total = _native_barrier_threads;
+		const uint32_t num_tms = (total + 63u) / 64u;
+		const uint32_t first_in_tm = 64u * tm;
+		const uint32_t tm_workers = (total - first_in_tm < 64u) ? (total - first_in_tm) : 64u;
+		const uint32_t global_rank = first_in_tm + lane;
+		nss_run_frame_strided(args, out_slot, global_rank, total, []() { barrier(); },
+			tm, num_tms, lane, tm_workers, true);
+		return;
+	}
 	const Args& a = args.nss;
 	const uint32_t ws_slot = nss_thread_ws_slot(args);
 
