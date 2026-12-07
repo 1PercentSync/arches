@@ -1,0 +1,58 @@
+# M2.7 scratch 与 NSS 的冲突分析
+
+2026-12-07，Andy。依据：`origin/Milestone_2` @ `a32bfa5`（M2.14）与 `origin/nss` @ `3a64c17` 的源码，只读核对。
+
+把 M2.7 做成 TM 内 scratch，会改掉 NSS 卷积内核依赖的操作数通路；动手前需要先定方案。
+
+## 背景
+
+- `docs/milestones.md`：操作数通路先做内存到内存，再演进到 TM 内的 scratch（shared memory 的对应物），scratch 是目标形态。
+- `nss` 分支用 Arm NSS v1 替代 DLSS RR 做 M3，14 层卷积全部跑在 UnitMMA 上（`docs/nss-plan.md`）。
+- 依据的代码：`src/trax-kernel/nss.hpp` 的 `nss_conv_layer_tile`、`nss_thread_ws_slot`、`nss_run_frame_strided`，`include/nss-v1.hpp` 的 tile 常量。
+
+## NSS 现在怎么用矩阵单元
+
+每层卷积的每个空间 tile 由一个硬件线程跑 `nss_conv_layer_tile`，tile 为 M_TILE = 32 像素、N_TILE = 64 输出通道、K_TILE = 64，按 K 分块循环：
+
+1. **私有全局 workspace**：每个硬件线程 12 KB（A 区 4 KB + D 区 8 KB），全部登记进 `mma_ordered_ranges`。
+2. **im2col**：TP 从全局内存读输入激活（经 L1），用 64 位 store 写进 A 区；这些 store 都带 M2.10 的 store fence，要等 DRAM 回 ack，并沿途失效 L1、L2 的旧行。
+3. **mma**：A、D 在 workspace，Bt 是全局权重；C 首块用 `zero_tile`，之后原地累加（D == C）；D 写回带 `write_ack`。
+4. **epilogue**：`mma_wait` 后 TP 读回 D。D 的旧行刚被失效，这次读一般要到 L2 或 DRAM；再加 bias、过激活、转 FP16，写进本层输出缓冲。
+5. **层间同步**：`barrier()`；并行模式用 `barrier_group()` 和按组计数的 `stores_in_flight`。
+
+这套做法依赖三样东西：
+
+- 全局地址的 workspace；
+- M2.10 的 store fence 与 `write_ack`；
+- M2.4c 的「D 写完才算完成」语义。
+
+## 换成 scratch 要动什么
+
+最难的是容量：NSS 按线程分 workspace，每 TM 约 3 MB，装不进 SM 级 64 KB 的 scratch，卷积内核得改成 TM 内协作。
+
+| 改动点 | 现在 | 换成 scratch 后 | 影响 |
+| --- | --- | --- | --- |
+| 寻址与描述符检查 | A、D 是全局地址；`MMADesc::check` 对非全局地址回 BadAddress | scratch 要有独立地址窗口或专用 load/store；描述符要能指向 scratch | ISA 与 mma 合约要改；NSS 里所有 `ws_a`、`ws_d` 地址计算跟着改 |
+| 容量 | 每线程 12 KB；2080 预设每 TM 64 TP × 4 线程 = 256 线程，约 3 MB | 真实 SM shared memory 是 64 KB 量级 | 必须改成同 TM 线程共用 tile（合作搬 A、读 D，Bt 每 TM 搬一次）；需要 TM 内同步原语（类似 `__syncthreads`），现在没有；`nss_conv_layer_tile` 的划分和数据流基本重写 |
+| 顺序机制 | TP 写全局 workspace，靠 M2.10 fence（DRAM ack）+ L1/L2 失效 | TP 写 scratch、单元读 scratch 在 TM 内即可保证先后 | scratch 数据不再需要 fence 和 `mma_ordered_ranges`，只留给仍走全局的数据；NSS 的登记和 fence 停顿逻辑失效 |
+| 实验数据 | M2.6e 实测内存到内存使 DRAM 写入 12 倍、L2 命中下降、PT 变慢；NSS 每个 tile 都写 A、写 D、再从 DRAM 读回 D | D 不再绕 DRAM | NSS 要测的正是 PT 与 NSS 在 L2/DRAM 上的争用，这部分额外流量混在结论里；scratch 前后的周期与争用数据不能直接比 |
+| 合并冲突 | `nss` 已改 `unit-mma.hpp`、`unit-tp.cpp`、`main.cpp`（加 `store_group`） | scratch 要改同一批文件的操作数和 store 路径 | 会冲突；`MemoryRequest::Flags` 剩余位已被 `write_ack`、`store_group` 用满 |
+
+M2.6e 数据出处：用 `scripts/m2/m2-6e-phase7-mma.py` 重跑 M1 Phase 7 矩阵（Cornell 16×16、3 帧、denoiser 16×16 C=8），serial-2 的 DRAM 写入从 27,648 B 增至 340,992 B，PT 阶段合计从 28,631 周期增至 31,151 周期；矩阵单元参数为占位值，未校准。
+
+## 方案对比与建议
+
+建议先走 A，时间够再做 B，且等 NSS 合进 Milestone_2 之后开工；不建议 C。
+
+| 方案 | 做法 | 好处 | 代价 |
+| --- | --- | --- | --- |
+| A. 先不做 scratch | M2 停在内存到内存，等 NSS 的 M3 实验跑完再说 | NSS 的数据和代码不受影响，期末风险最小 | M2 达不到 `milestones.md` 的目标形态；报告里要写明争用被高估 |
+| B. scratch 做成可选通路 | 加参数，默认关闭，内存到内存照常可用；NSS 以后要用再单写一版 scratch 内核 | 不打断 NSS；`milestones.md` 的 M4 候选本就有「MMA 操作数通路」，两条通路可作对照实验 | M2 这边工作量最大（scratch 单元、地址窗口、TM 内同步、测试）；改的文件与 `nss` 重叠，要约好合并顺序 |
+| C. 直接换成 scratch | 取代内存到内存 | 结构最干净 | NSS 内核要大改，已有数据作废；期末前风险最高 |
+
+## 需要确认的事项
+
+- [ ] NSS 的 M3 实验是否就按内存到内存定下来
+- [ ] 是否打算做 scratch 版的 NSS 卷积内核
+- [ ] `nss` 推 Milestone_2 的时间点，好让 M2.7 在那之后再改 `unit-mma`、`unit-tp`、`main.cpp`
+- [ ] `docs/milestones.md` 的 M3 仍写 DLSS RR，与 `nss-plan` 改为 Arm NSS 不一致，由谁更新
