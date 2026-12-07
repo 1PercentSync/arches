@@ -160,8 +160,8 @@ uint8_t UnitTP::_check_dependancies(uint thread_id)
 	const ISA::RISCV::Instruction& instr = thread.instr;
 	const ISA::RISCV::InstructionInfo& instr_info = thread.instr_info;
 
-	//A barrier cannot arrive ahead of an older asynchronous load/SFU result.
-	if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && instr_info.encoding == ISA::RISCV::Encoding::U)
+	//A barrier (any kind, the named TM barrier included) cannot arrive ahead of an older asynchronous load/SFU result.
+	if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5)
 	{
 		for(uint i = 1; i < 32; ++i)
 			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
@@ -285,11 +285,10 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		stalling_instr_type = ISA::RISCV::InstrType::STORE;
 		return false;
 	}
-	//M2.7c: barrier, barrier_group and tm_barrier wait the same way, so stores to the TM scratchpad (and fenced
-	//global stores) made before a barrier are visible to every thread released by it. Threads that never made
-	//such a store never wait here, so kernels without scratchpad or fenced stores keep their timing.
-	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && thread.instr_info.encoding == ISA::RISCV::Encoding::U &&
-		thread.stores_awaiting_ack != 0)
+	//M2.7c: barrier, barrier_group, tm_barrier and (M2.7e) tm_named_barrier wait the same way, so stores to the TM
+	//scratchpad (and fenced global stores) made before a barrier are visible to every thread released by it. Threads
+	//that never made such a store never wait here, so kernels without scratchpad or fenced stores keep their timing.
+	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && thread.stores_awaiting_ack != 0)
 	{
 		phase = DecodePhase::DATA_HAZARD;
 		stalling_instr_type = ISA::RISCV::InstrType::STORE;

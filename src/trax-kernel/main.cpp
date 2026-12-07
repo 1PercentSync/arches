@@ -664,6 +664,71 @@ inline static void tm_barrier_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_NAMED_BARRIER
+//Built by `make riscv/named-barrier-test` (M2.7e). Two teams inside every TM synchronise with named TM barriers
+//while the other team does something else. Team t = (tp + thread) & 1 (on the simulator, with --max-threads=4,
+//128 threads each); every thread owns scratchpad slot s = tp * 4 + thread of 16 bytes and reads the slot of its
+//partner (tp ^ 2, thread), who is in the same team:
+//  team 0, barrier id 1: rounds 1, 2 (write own slot, named barrier, read partner, named barrier), then barrier()
+//  team 1, barrier id 2: rounds 1 .. 5, while team 0 is already parked at the global barrier, then barrier()
+//  everyone, id 0 with the whole TM as count: write round 9, named barrier, read (tp ^ 1, thread) of the other team,
+//  named barrier
+//Words 8g .. 8g+4 (g = (tm * 64 + tp) * 4 + thread): thrdid, round-1 read, last team-round read, round-9 read of the
+//other team, 0xA5000000 | team << 20 | completed rounds of the team's id << 8 | completed rounds of id 0.
+//Run with a 512x256 framebuffer. scripts/m2/check-named-barrier.py recomputes every read and count.
+inline static uint32_t nb_value(uint32_t tm, uint32_t slot, uint32_t round)
+{
+	uint32_t x = (tm << 16) ^ (slot << 4) ^ round ^ 0x85ebca6bu;
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+inline static void named_barrier_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id), tp = tp_index(id), th = thread_index(id);
+	const uint32_t team = (tp + th) & 1u;
+#ifdef __riscv
+	const uint32_t tm_threads = 256, team_threads = 128;          //64 TPs x 4 threads (--max-threads=4)
+#else
+	const uint32_t first = 64 * tm;                                //native: 64 threads per TM, thread index 0
+	const uint32_t tm_threads = _native_barrier_threads - first < 64 ? _native_barrier_threads - first : 64;
+	const uint32_t team_threads = (tm_threads + 1 - team) / 2;
+#endif
+	const uint32_t slot = tp * 4u + th, partner = (tp ^ 2u) * 4u + th, other = (tp ^ 1u) * 4u + th;
+	volatile uint32_t* own = reinterpret_cast<volatile uint32_t*>(scratch_base() + slot * 16u);
+	const volatile uint32_t* mate = reinterpret_cast<const volatile uint32_t*>(scratch_base() + partner * 16u);
+	const volatile uint32_t* rival = reinterpret_cast<const volatile uint32_t*>(scratch_base() + other * 16u);
+
+	const uint32_t rounds = team ? 5u : 2u, bar = 1u + team;
+	uint32_t first_read = 0, last_read = 0, team_count = 0;
+	for(uint32_t round = 1; round <= rounds; ++round)
+	{
+		*own = nb_value(tm, slot, round);
+		tm_named_barrier(bar, team_threads);
+		last_read = *mate;
+		if(round == 1) first_read = last_read;
+		team_count = tm_named_barrier(bar, team_threads); //nobody overwrites a slot before its partner has read it
+	}
+	barrier();
+	*own = nb_value(tm, slot, 9);
+	tm_named_barrier(0, tm_threads);
+	const uint32_t rival_read = *rival;
+	const uint32_t all_count = tm_named_barrier(0, tm_threads);
+
+	const uint32_t g = (tm * 64u + tp) * 4u + th;
+	if(8u * g + 4u < args.framebuffer_size)
+	{
+		uint32_t* out = args.framebuffer + 8u * g;
+		out[0] = id;
+		out[1] = first_read;
+		out[2] = last_read;
+		out[3] = rival_read;
+		out[4] = 0xA5000000u | (team << 20) | (team_count << 8) | all_count;
+	}
+}
+#endif
+
 #if TRAX_KERNEL_TEST_MMA_SCRATCH
 //Built by `make riscv/mma-scratch-test` (M2.7d). The matrix unit reading and writing the TM scratchpad. Every
 //thread owns slot s = tp * 4 + thread of 256 bytes (run with --max-threads=4: 64 TPs x 4 threads fill the 64 KB)
@@ -843,6 +908,8 @@ int main()
 	tm_barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_SCRATCH
 	mma_scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_NAMED_BARRIER
+	named_barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL_NSS
 	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL_NSS
@@ -1129,6 +1196,8 @@ int main(int argc, char* argv[])
 	auto entry = tm_barrier_test;
 #elif TRAX_KERNEL_TEST_MMA_SCRATCH
 	auto entry = mma_scratch_test;
+#elif TRAX_KERNEL_TEST_NAMED_BARRIER
+	auto entry = named_barrier_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

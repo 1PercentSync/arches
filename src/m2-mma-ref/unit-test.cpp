@@ -9,6 +9,7 @@
 
 #include "units/unit-mma.hpp"
 #include "units/unit-scratchpad.hpp"
+#include "units/unit-tile-scheduler.hpp"
 #include "mma-ref.hpp"
 
 #include <algorithm>
@@ -817,6 +818,74 @@ int main()
 			check(r.size() == 1 && r[0].status == uint32_t(MMADesc::Status::BadAddress) && rig.mem.loads == 0 && rig.sp.log.loads == 0 &&
 				rig.sp.log.stores == 0, "A crossing the end of the scratchpad window: BadAddress, no traffic");
 		}
+	}
+
+	// 14. Named TM barriers in the thread scheduler (M2.7e): a round is released when `count` threads have arrived,
+	//     not before, each waiter getting the id's completed-round count; ids are independent; and threads parked at
+	//     the global barrier (which cannot complete here: not every thread arrives) are neither released nor in the way.
+	{
+		using Units::UnitThreadScheduler;
+		Simulator sim;
+		UnitThreadScheduler ts(2, 4, 1, 0, nullptr, 32); // 2 TPs x 4 threads; the named path never uses the register file
+		ts.simulator = &sim;
+		auto barrier_req = [](uint port, uint thread, paddr_t address, uint32_t data) {
+			MemoryRequest r;
+			r.type = MemoryRequest::Type::BARRIER;
+			r.size = sizeof(uint32_t);
+			r.port = uint16_t(port);
+			r.paddr = address;
+			r.data_u32 = data;
+			r.dst.push(ISA::RISCV::DstReg(5, ISA::RISCV::RegType::UINT32).u9, 9);
+			r.dst.push(thread, 4);
+			return r;
+		};
+		struct Got { uint64_t cycle; uint port, thread; uint32_t value; };
+		std::vector<Got> got;
+		std::vector<std::deque<MemoryRequest>> q(2);
+		auto run = [&](uint64_t cycles) {
+			for(uint64_t c = 0; c < cycles; ++c, ++sim.current_cycle)
+			{
+				ts.clock_rise();
+				for(uint p = 0; p < 2; ++p)
+					while(ts.return_port_read_valid(p))
+					{
+						MemoryReturn r = ts.read_return(p);
+						BitStack58 dst = r.dst;
+						const uint thread = uint(dst.pop(4));
+						got.push_back({sim.current_cycle, p, thread, r.data_u32});
+					}
+				for(uint p = 0; p < 2; ++p)
+					if(!q[p].empty() && ts.request_port_write_valid(p)) { ts.write_request(q[p].front()); q[p].pop_front(); }
+				ts.clock_fall();
+			}
+		};
+		const paddr_t NAMED = UnitThreadScheduler::NAMED_BARRIER_ADDRESS, GLOBAL = UnitThreadScheduler::BARRIER_ADDRESS;
+		// Threads 0..2 of TP 0 park at the global barrier; id 1 with count 3: TP 1 threads 0, 1, then later thread 2.
+		for(uint t = 0; t < 3; ++t) q[0].push_back(barrier_req(0, t, GLOBAL, 0));
+		q[1].push_back(barrier_req(1, 0, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		q[1].push_back(barrier_req(1, 1, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		run(20);
+		const bool none_early = got.empty();
+		q[1].push_back(barrier_req(1, 2, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		run(20);
+		bool round1 = got.size() == 3;
+		for(const auto& g : got) round1 &= g.port == 1 && g.value == 1;
+		// id 1 again (round 2) and id 2 (count 1) interleaved: id 2 releases on its own; id 1 round 2 after its 3 arrivals.
+		got.clear();
+		q[1].push_back(barrier_req(1, 0, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		q[0].push_back(barrier_req(0, 3, NAMED, Scratchpad::named_barrier_operand(2, 1)));
+		q[1].push_back(barrier_req(1, 1, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		q[1].push_back(barrier_req(1, 3, NAMED, Scratchpad::named_barrier_operand(1, 3)));
+		run(30);
+		uint id2 = 0, id1 = 0;
+		bool values = true;
+		for(const auto& g : got)
+		{
+			if(g.port == 0) { ++id2; values &= g.thread == 3 && g.value == 1; }
+			else { ++id1; values &= g.value == 2; }
+		}
+		check(none_early && round1 && id2 == 1 && id1 == 3 && values && ts.log.named_barriers == 3 && ts.log.barriers == 0,
+			"named TM barriers: released at the count-th arrival, per-id round counts, ids independent, global-barrier waiters untouched");
 	}
 
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");
