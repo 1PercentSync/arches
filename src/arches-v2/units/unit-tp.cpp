@@ -27,6 +27,7 @@ UnitTP::UnitTP(const Configuration& config) :
 	_tm_index(config.tm_index),
 	_num_tps_per_i_cache(config.num_tps_per_i_cache),
 	_mma_descriptor_check(config.mma_descriptor_check),
+	_mma_store_fence(config.mma_store_fence),
 	log()
 {
 	for(uint i = 0; i < _thread_data.size(); i++)
@@ -53,6 +54,7 @@ void UnitTP::reset()
 		thread.i_buffer.paddr = 0;
 		thread.halted = false;
 		thread.barrier_waiting = false;
+		thread.stores_awaiting_ack = 0;
 		thread.parallel_issue_role = ParallelIssueRole::Inactive;
 
 		for(uint i = 0; i < 32; ++i)
@@ -102,6 +104,13 @@ void UnitTP::_process_load_return(const MemoryReturn& ret)
 	uint ret_thread_id = dst.pop(4);
 	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	ThreadData& ret_thread = _thread_data[ret_thread_id];
+	//Acknowledgement of a store into mma_ordered_ranges (M2.6b): no data, no register; it may release an mma.
+	if(ret.type == MemoryRequest::Type::STORE)
+	{
+		_assert(ret_thread.stores_awaiting_ack > 0);
+		ret_thread.stores_awaiting_ack--;
+		return;
+	}
 	if(ret.type == MemoryRequest::Type::BARRIER)
 	{
 		_assert(ret_thread.barrier_waiting);
@@ -251,6 +260,16 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
             phase=DecodePhase::DATA_HAZARD;stalling_instr_type=ISA::RISCV::InstrType::LOAD;return false;
         }
     }
+	//M2.6b store fence: the matrix unit must see this thread's earlier stores into mma_ordered_ranges, so an mma
+	//waits until DRAM has acknowledged all of them. The thread stays in the arbiter and retries, like the
+	//workspace-load stall above; the stall is charged to STORE, not to CUSTOM8 (that counts status waits).
+	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && thread.stores_awaiting_ack != 0)
+	{
+		phase = DecodePhase::DATA_HAZARD;
+		stalling_instr_type = ISA::RISCV::InstrType::STORE;
+		return false;
+	}
+
 	//check for pipline hazards
 	if(_unit_table[(uint)thread.instr_info.instr_type])
 	{
@@ -340,6 +359,8 @@ void UnitTP::clock_fall()
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
 				for(uint i = thread.instr.rs1; i < thread.instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
 					if(i != 0 && thread.int_regs_pending[i]) { log.mma_descriptor_stalls++; break; }
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && stall_type == ISA::RISCV::InstrType::STORE)
+				log.mma_store_fence_stalls++;
 		}
 		else if(stall_phase == DecodePhase::PIPLINE_HAZARD)
 		{
@@ -424,6 +445,12 @@ void UnitTP::clock_fall()
 				simulator->stores_in_flight++;
                 if(simulator->global_store_observer)
                     simulator->global_store_observer(req.vaddr, req.size);
+				if(_mma_store_fence && !simulator->mma_ordered_ranges.empty() && Simulator::contains(simulator->mma_ordered_ranges, req.vaddr))
+				{
+					req.flags.write_ack = 1; //drop stale copies in this TM's L1 and the L2, and acknowledge from DRAM
+					thread.stores_awaiting_ack++;
+					log.mma_ordered_stores++;
+				}
 			}
             if(req.type==MemoryRequest::Type::LOAD && Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr))
                 req.flags.omit_cache=0b1111;

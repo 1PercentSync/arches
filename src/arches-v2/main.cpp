@@ -945,6 +945,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		tp_config.unique_sfus = &sfu_lists.back();
 		tp_config.num_threads = num_threads;
 		tp_config.mma_descriptor_check = sim_config.get_int("mma-descriptor-check") != 0;
+		tp_config.mma_store_fence = sim_config.get_int("mma-store-fence") != 0;
 		for(uint tp_index = 0; tp_index < num_tps; ++tp_index)
 		{
 			tp_config.tp_index = tp_index;
@@ -979,6 +980,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 	//peak_dram_bandwidth = 32 * core_clock * num_partitions;
 	//peak_l2_bandwidth = 32 * num_tms / 2;
+
+	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence). The framebuffer only for mma-fence-test.
+	if(sim_config.get_int("mma-ordered-framebuffer"))
+		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.framebuffer, (uint64_t)kernel_args.framebuffer + uint64_t(kernel_args.framebuffer_size) * sizeof(uint32_t));
 
     uint32_t rr_boundaries=0; uint64_t rr_maintenance=0;
     if(run_rr) {
@@ -1433,6 +1438,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			//mma's status register (mma_wait). Both count only cycles in which the TP picked that thread.
 			printf("MMA descriptor-register stall cycles: %llu\n", (unsigned long long)tp_log.mma_descriptor_stalls);
 			printf("MMA status wait stall cycles: %llu\n", (unsigned long long)tp_log._data_stall_counters[(uint)ISA::RISCV::InstrType::CUSTOM8]);
+			printf("MMA ordered stores: %llu, store-fence stall cycles: %llu\n",
+				(unsigned long long)tp_log.mma_ordered_stores, (unsigned long long)tp_log.mma_store_fence_stalls);
 		}
 	}
 

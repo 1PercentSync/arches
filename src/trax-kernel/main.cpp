@@ -324,7 +324,7 @@ constexpr uint32_t MMA_DATA_DESC = 8128;  //6 x 64-bit descriptor registers per 
 
 #endif
 
-#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP || TRAX_KERNEL_TEST_MMA_SYNC
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP || TRAX_KERNEL_TEST_MMA_SYNC || TRAX_KERNEL_TEST_MMA_FENCE
 inline static uint32_t mma_data_hash(uint32_t x)
 {
 	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -536,6 +536,47 @@ inline static void mma_sync_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_MMA_FENCE
+//Built by `make riscv/mma-fence-test` (M2.6b). A TP writes an mma's inputs and issues the mma at once, with no
+//barrier in between, as the denoiser will (it cannot use a barrier inside a window). Each work item does four
+//rounds on the same A, Bt, C and D addresses with new data every round, and copies D to out[round] after the
+//answer. Rounds 1 to 3 find the previous round's inputs in this TM's L1 (the unit loaded them through it).
+//Run with --mma-ordered-framebuffer=1: the TP's stores then wait to be acknowledged before the mma issues and
+//drop the stale copies. scripts/m2/check-mma-fence.py checks every out[round] against contract v1; with
+//--mma-store-fence=0 the unit reads old or not yet written inputs and the check must fail.
+constexpr uint32_t MMA_FENCE_FIRST = 1024, MMA_FENCE_REGION = 8192, MMA_FENCE_ROUNDS = 4; //statuses in pixels [0, 256)
+constexpr uint32_t MMA_FENCE_BT = 512, MMA_FENCE_C = 1024, MMA_FENCE_D = 2048, MMA_FENCE_OUT = 3072;
+
+inline static void mma_fence_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_FENCE_FIRST) / MMA_FENCE_REGION;
+	if(items > 32) items = 32;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_FENCE_FIRST + i * MMA_FENCE_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_FENCE_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_FENCE_C);
+		float* d = reinterpret_cast<float*>(base + MMA_FENCE_D);
+		for(uint32_t round = 0; round < MMA_FENCE_ROUNDS; ++round)
+		{
+			const uint32_t key = (i << 20) | (round << 18);
+			for(uint32_t e = 0; e < 256; ++e)
+			{
+				a[e] = mma_data_half(mma_data_hash(key | e));
+				bt[e] = mma_data_half(mma_data_hash(key | (1u << 16) | e));
+				c[e] = mma_data_c(mma_data_hash(key | (2u << 16) | e));
+			}
+			args.framebuffer[i * MMA_FENCE_ROUNDS + round] = mma_wait(mma(a, bt, c, d, 16, 16, 16, 16, 16, 16, 16));
+			const volatile uint32_t* dv = reinterpret_cast<const volatile uint32_t*>(d);
+			uint32_t* out = reinterpret_cast<uint32_t*>(base + MMA_FENCE_OUT + round * 1024);
+			for(uint32_t e = 0; e < 256; ++e) out[e] = dv[e];
+		}
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -602,6 +643,8 @@ int main()
 	mma_order_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_SYNC
 	mma_sync_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_FENCE
+	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL
@@ -809,6 +852,8 @@ int main(int argc, char* argv[])
 	auto entry = mma_order_test;
 #elif TRAX_KERNEL_TEST_MMA_SYNC
 	auto entry = mma_sync_test;
+#elif TRAX_KERNEL_TEST_MMA_FENCE
+	auto entry = mma_fence_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

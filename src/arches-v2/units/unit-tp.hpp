@@ -38,6 +38,10 @@ public:
 		//Wait until all six mma descriptor registers are ready before issuing an mma (include/mma-desc.hpp).
 		//Only a control experiment turns this off.
 		bool mma_descriptor_check{true};
+
+		//Store fence for mma (M2.6b): a TP store into Simulator::mma_ordered_ranges carries write_ack, and a
+		//thread's mma waits until all of its acknowledged stores are back. Only a control experiment turns this off.
+		bool mma_store_fence{true};
 	};
 
 protected:
@@ -56,6 +60,7 @@ protected:
 
 		bool halted{false};
 		bool barrier_waiting{false}; //whole-thread wait, independent of the destination register
+		uint32_t stores_awaiting_ack{0}; //stores into mma_ordered_ranges whose DRAM acknowledgement is not back
 		ParallelIssueRole parallel_issue_role{ParallelIssueRole::Inactive};
 
 		struct IBuffer
@@ -82,6 +87,7 @@ protected:
 	const std::vector<UnitSFU*>& _unique_sfus;
 	const std::vector<UnitMemoryBase*>& _unique_mems;
 	bool _mma_descriptor_check;
+	bool _mma_store_fence;
 
 	MemoryRequest coalescing_buffer;
 
@@ -118,6 +124,8 @@ public:
 		uint64_t _data_stall_counters[(size_t)ISA::RISCV::InstrType::NUM_TYPES];
 		std::map<paddr_t, uint64_t> _profile_counters;
 		uint64_t mma_descriptor_stalls{0}; //cycles an mma waited for one of its descriptor registers rs1..rs1+5
+		uint64_t mma_store_fence_stalls{0}; //cycles an mma waited for its thread's acknowledged stores
+		uint64_t mma_ordered_stores{0};     //stores into mma_ordered_ranges, each acknowledged by DRAM
 
 	public:
 		Log() { reset(); }
@@ -133,6 +141,8 @@ public:
 
 			_profile_counters.clear();
 			mma_descriptor_stalls = 0;
+			mma_store_fence_stalls = 0;
+			mma_ordered_stores = 0;
 		}
 
 		void accumulate(const Log& other)
@@ -147,6 +157,8 @@ public:
 			for(auto& a : other._profile_counters)
 				_profile_counters[a.first] += a.second;
 			mma_descriptor_stalls += other.mma_descriptor_stalls;
+			mma_store_fence_stalls += other.mma_store_fence_stalls;
+			mma_ordered_stores += other.mma_ordered_stores;
 		}
 
 		void profile_instruction(vaddr_t pc)
