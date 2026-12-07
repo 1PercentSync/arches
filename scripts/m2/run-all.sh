@@ -31,7 +31,8 @@ step build cmake --build "$OUT/build" --parallel 8 --target arches m2-mma-ref-te
 if [ ${#failed[@]} -ne 0 ]; then echo "build failed, stopping"; exit 1; fi
 step ref-test "$OUT/runtime/release/m2-mma-ref-test" "$OUT/ref-test.json"
 step unit-test "$OUT/runtime/release/m2-mma-unit-test"
-step m1-kernels make -C "$ROOT/src/trax-kernel" RISCV_OUTPUT_DIR="$OUT/runtime/kernels/trax" riscv/serial riscv/parallel
+step m1-kernels make -C "$ROOT/src/trax-kernel" RISCV_OUTPUT_DIR="$OUT/runtime/kernels/trax" riscv/serial riscv/parallel \
+    riscv/denoiser-mma riscv/serial-mma riscv/parallel-mma
 
 export ARCHES_BIN="$OUT/runtime/release/arches" RISCV_OUTPUT_DIR="$OUT/runtime/kernels/trax" ARCHES_DATASET_DIR="$DS"
 CFG="--config-dir=$OUT/runtime/release/config-files"

@@ -834,6 +834,20 @@ int main(int argc, char* argv[])
 	generate_denoiser_buffers(args, den_tokens, den_weights);
 	args.den_tokens = den_tokens.data();
 	args.den_weights = den_weights.data();
+	//M2.6c: buffers of the -mma denoiser kernels
+	std::vector<uint16_t> den_weights_h;
+	std::vector<float> den_zero;
+	std::vector<uint8_t> den_workspace;
+	if(args.den_mma)
+	{
+		generate_denoiser_mma_weights(den_weights, den_weights_h);
+		den_zero.assign(64 * 32, 0.0f);
+		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
+		den_workspace.resize(denoiser_window_count(args) * args.den_workspace_stride);
+		args.den_weights_h = den_weights_h.data();
+		args.den_zero = den_zero.data();
+		args.den_workspace = den_workspace.data();
+	}
 
 	printf("\nStarting Traversal\n");
 	auto start = std::chrono::high_resolution_clock::now();

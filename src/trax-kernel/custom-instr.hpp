@@ -125,7 +125,9 @@ inline uint32_t mma(const uint16_t* a, const uint16_t* bt, const float* c, float
 	register uint64_t r5 asm("a5") = r[5];
 	uint32_t status;
 	//custom-0, funct3 1, I-type, imm 0. "memory": stores to A, Bt, C stay before it, loads of D stay after mma_wait.
-	asm volatile(".insn i 0x0b, 1, %0, %1, 0\n\t" : "=r" (status) : "r" (r0), "r" (r1), "r" (r2), "r" (r3), "r" (r4), "r" (r5) : "memory");
+	//"=&r": the status never lands in a0..a5, so setting up the next mma's descriptor does not have to move a
+	//pending status out of the way (that move would wait for the answer and serialise mmas issued together).
+	asm volatile(".insn i 0x0b, 1, %0, %1, 0\n\t" : "=&r" (status) : "r" (r0), "r" (r1), "r" (r2), "r" (r3), "r" (r4), "r" (r5) : "memory");
 	return status;
 #else
 	const MMARef::Shape s{m, n, k, lda, ldb, ldc, ldd};

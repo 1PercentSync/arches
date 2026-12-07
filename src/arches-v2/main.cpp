@@ -405,6 +405,21 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 		heap_address += den_values * sizeof(float);
 	}
 
+	//M2.6c: buffers of the -mma denoiser kernels, after everything else so that no existing buffer moves
+	if(args.den_mma)
+	{
+		std::vector<uint16_t> den_weights_h;
+		generate_denoiser_mma_weights(den_weights, den_weights_h);
+		args.den_weights_h = write_vector(drams, xbar, 256, den_weights_h, heap_address);
+		args.den_zero = write_vector(drams, xbar, 256, std::vector<float>(64 * 32, 0.0f), heap_address);
+		heap_address = align_to(256, heap_address);
+		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
+		args.den_workspace = reinterpret_cast<uint8_t*>(heap_address);
+		heap_address += denoiser_window_count(args) * args.den_workspace_stride;
+		if(heap_address > (256ull << 20))
+			throw std::invalid_argument("Denoiser mma buffers exceed the readback window");
+	}
+
 	size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
 	write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp);
 	return args;
@@ -982,6 +997,9 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
 	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence). The framebuffer only for mma-fence-test.
+	if(kernel_args.den_workspace) //M2.6c: TPs write each window's FP16 keys here and the matrix unit reads them
+		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.den_workspace,
+			(uint64_t)kernel_args.den_workspace + denoiser_window_count(kernel_args) * kernel_args.den_workspace_stride);
 	if(sim_config.get_int("mma-ordered-framebuffer"))
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.framebuffer, (uint64_t)kernel_args.framebuffer + uint64_t(kernel_args.framebuffer_size) * sizeof(uint32_t));
 

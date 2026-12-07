@@ -1,5 +1,5 @@
-// M2 host checks: the matrix-multiply-accumulate reference (include/mma-ref.hpp) and the mma descriptor
-// format (include/mma-desc.hpp).
+// M2 host checks: the matrix-multiply-accumulate reference (include/mma-ref.hpp), the mma descriptor
+// format (include/mma-desc.hpp) and the FP32 to FP16 conversion of the -mma kernels (include/fp16.hpp).
 //
 //   m2-mma-ref-test [summary.json]
 //
@@ -9,10 +9,12 @@
 
 #include "mma-desc.hpp"
 #include "mma-ref.hpp"
+#include "fp16.hpp"
 #include "rr-e-numeric.hpp"
 
 #include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -490,6 +492,61 @@ std::string check_descriptor()
 		std::to_string(statuses[1]) + ", " + std::to_string(statuses[2]) + ", " + std::to_string(statuses[3]) + "]";
 }
 
+// M2.6c: fp32_to_fp16 (include/fp16.hpp) against a second conversion written from the value definition: scale by
+// the FP16 spacing at that magnitude (exact, a power of two), round to an integer with nearbyint (round to nearest
+// even), scale back and encode. Covers every exponent; for the exponents FP16 can reach, every combination of the
+// 14 low mantissa bits (the rounding bits, the sticky bits and the parity bit) with ten upper patterns, both signs.
+static uint16_t fp16_by_rounding(float f)
+{
+	const uint16_t sign = std::signbit(f) ? 0x8000 : 0;
+	if(std::isnan(f)) return sign | 0x7e00;
+	const double a = std::fabs(double(f));
+	if(a >= 65520.0) return sign | 0x7c00; //halfway between 65504 and 65536 rounds to the even neighbour, 2^16
+	int ex;
+	std::frexp(a, &ex); //a = m 2^ex, m in [0.5, 1)
+	const int e = a < std::ldexp(1.0, -14) ? -14 : ex - 1;
+	const double spacing = std::ldexp(1.0, e - 10);
+	const double v = std::nearbyint(a / spacing) * spacing;
+	if(v == 0.0) return sign;
+	if(v < std::ldexp(1.0, -14)) return sign | uint16_t(v / std::ldexp(1.0, -24));
+	std::frexp(v, &ex);
+	const int ev = ex - 1;
+	return sign | uint16_t((ev + 15) << 10) | uint16_t(v / std::ldexp(1.0, ev) * 1024.0 - 1024.0);
+}
+
+static std::string check_fp32_to_fp16()
+{
+	if(std::fegetround() != FE_TONEAREST) check(false, "fp32_to_fp16 reference needs round to nearest");
+	uint64_t tested = 0, wrong = 0, ties = 0;
+	uint32_t first_bad = 0;
+	auto test = [&](uint32_t bits)
+	{
+		float f;
+		std::memcpy(&f, &bits, 4);
+		const uint16_t got = fp32_to_fp16(f), want = fp16_by_rounding(f);
+		++tested;
+		ties += (bits & 0x1fff) == 0x1000 && ((bits >> 23) & 255) >= 113 && ((bits >> 23) & 255) < 143;
+		if(got != want && !wrong++) first_bad = bits;
+	};
+	const uint32_t uppers[10] = {0, 1, 2, 85, 170, 255, 256, 341, 510, 511};
+	for(uint32_t sign = 0; sign < 2; ++sign)
+		for(uint32_t exponent = 0; exponent < 256; ++exponent)
+		{
+			const bool reachable = exponent >= 98 && exponent <= 145;
+			for(uint32_t u = 0; u < 10; ++u)
+				for(uint32_t low = 0; low < (reachable ? 0x4000u : 64u); ++low)
+					test(sign << 31 | exponent << 23 | uppers[u] << 14 | (reachable ? low : low * 0x101u));
+		}
+	const uint32_t edges[] = {0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f800001, 0xffffffff, 0x7f7fffff,
+		0x477fe000, 0x477fefff, 0x477ff000, 0x477fffff, 0x47800000, 0x38800000, 0x387fffff, 0x33000000, 0x33000001, 0x32ffffff,
+		0x33800000, 0x00000001, 0x007fffff};
+	for(uint32_t bits : edges) test(bits);
+	check(wrong == 0, "fp32_to_fp16 agrees with rounding by value (first bad " + hex32(first_bad) + ")");
+	check(fp32_to_fp16(65504.0f) == 0x7bff && fp32_to_fp16(65519.996f) == 0x7bff && fp32_to_fp16(65520.0f) == 0x7c00, "fp32_to_fp16 top of range");
+	check(fp32_to_fp16(1.0f + 0x1p-11f) == 0x3c00 && fp32_to_fp16(1.0f + 0x3p-11f) == 0x3c02, "fp32_to_fp16 ties go to even");
+	return "\"tested\": " + std::to_string(tested) + ", \"wrong\": " + std::to_string(wrong) + ", \"ties\": " + std::to_string(ties);
+}
+
 int main(int argc, char** argv)
 {
 	std::ostringstream json;
@@ -502,6 +559,7 @@ int main(int argc, char** argv)
 	json << "  \"random_narrow\": {" << check_random(Kind::Narrow, 0x4e415252ull, 200) << "},\n";
 	json << "  \"random_wide\": {" << check_random(Kind::Wide, 0x57494445ull, 200) << "},\n";
 	json << "  \"mma_descriptor\": {" << check_descriptor() << "},\n";
+	json << "  \"fp32_to_fp16\": {" << check_fp32_to_fp16() << "},\n";
 	json << "  \"failures\": " << failures << "\n}\n";
 
 	std::fputs(json.str().c_str(), stdout);

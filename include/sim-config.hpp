@@ -109,6 +109,7 @@ public:
 		set_param("den-height", 32);
 		set_param("den-channels", 32);
 		set_param("den-passes", 1);
+		set_param("den-mma", 0); //1: build the buffers of the -mma denoiser kernels (M2.6c)
 		set_param("serial-frames", 2);
 		set_param("serial-pt-only", 0);
 		set_param("serial-stats", 0);
@@ -252,6 +253,7 @@ public:
 		args.den_heads = args.den_channels <= 64 ? 2 : args.den_channels <= 128 ? 4 : 8; //as DLSS RR's levels
 		args.den_passes = get_int("den-passes");
 		args.den_regions = 2; //Separate input and output grids. Chained passes require cache coherence.
+		args.den_mma = get_int("den-mma") != 0;
 	}
 
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }

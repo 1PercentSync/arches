@@ -2,6 +2,7 @@
 #include "stdafx.hpp"
 #include "rr-e-model.hpp"
 #include "parallel-layout.hpp"
+#include "fp16.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -65,6 +66,13 @@ struct TRaXKernelArgs
 	uint32_t* parallel_framebuffer_alt;
 	float* parallel_den_output_alt;
     uint32_t serial_buffers; //Appended: 1 legacy control, 2 matched mutable-output slots.
+
+	//M2.6c, appended: buffers of the -mma denoiser kernels (TRAX_DEN_MMA), built by the host when --den-mma=1.
+	uint32_t den_mma;
+	uint32_t den_workspace_stride; //bytes per window, den_mma_workspace_stride(den_channels)
+	uint16_t* den_weights_h;       //FP16 copy of den_weights, same indexing: the projections are the Bt operands
+	float* den_zero;               //64 x 32 zeros, the C operand of the first K chunk
+	uint8_t* den_workspace;        //per window: A = the normalised keys [96][C] FP16, then qk and v [96][32] FP32
 };
 
 inline uint32_t m1_frame_slot(uint32_t frame, uint32_t buffers)
@@ -82,6 +90,10 @@ inline float* m1_denoiser_output(const TRaXKernelArgs& args, uint32_t frame, uin
     const size_t values = size_t(args.den_width) * args.den_height * args.den_channels;
     return m1_frame_slot(frame, buffers) ? args.parallel_den_output_alt : args.den_tokens + values;
 }
+
+//M2.6c workspace of one window. Each part starts on a 128-byte boundary, so windows never share a sector.
+inline uint32_t den_mma_a_bytes(uint32_t channels) { return (96u * channels * 2u + 127u) & ~127u; }
+inline uint32_t den_mma_workspace_stride(uint32_t channels) { return den_mma_a_bytes(channels) + 2u * 96u * 32u * 4u; }
 
 inline uint64_t denoiser_window_count(const TRaXKernelArgs& args)
 {
@@ -104,5 +116,12 @@ inline void generate_denoiser_buffers(const TRaXKernelArgs& args, std::vector<fl
 	rtm::RNG rng(0);
 	for(float& f : tokens) f = rng.randf() * 2.0f - 1.0f;
 	for(float& f : weights) f = rng.randf() * 2.0f - 1.0f;
+}
+
+//M2.6c: the FP16 copy of every weight, for the -mma kernels
+inline void generate_denoiser_mma_weights(const std::vector<float>& weights, std::vector<uint16_t>& half)
+{
+	half.resize(weights.size());
+	for(size_t i = 0; i < weights.size(); ++i) half[i] = fp32_to_fp16(weights[i]);
 }
 #endif
