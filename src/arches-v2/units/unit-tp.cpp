@@ -496,8 +496,6 @@ void UnitTP::clock_fall()
 				req.flags.store_group = _store_group;
 				simulator->stores_in_flight++;
 				simulator->group_stores_in_flight[_store_group]++;
-                if(simulator->global_store_observer)
-                    simulator->global_store_observer(req.vaddr, req.size);
 				if(_mma_store_fence && !simulator->mma_ordered_ranges.empty() && Simulator::contains(simulator->mma_ordered_ranges, req.vaddr))
 				{
 					req.flags.write_ack = 1; //drop stale copies in this TM's L1 and the L2, and acknowledge from DRAM

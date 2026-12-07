@@ -86,7 +86,6 @@ private:
 	std::vector<bool> _barrier_released;
 	uint _barrier_num_released{0};
 	uint32_t _barrier_gen{0};
-	bool _boundary_requested{false};
 	bool _barrier_is_group{false};
 	bool _barrier_is_tm{false};      //the current waiters are at a tm_barrier
 	uint32_t _tm_barrier_count{0};   //tm_barriers this TM has completed
@@ -296,17 +295,7 @@ private:
 			}
 			//Every thread in the machine is parked, so nothing new can be issued and this only decreases.
 			if(simulator->stores_in_flight != 0) break;
-			if(!simulator->barrier_observer) _barrier_state = BarrierState::RESET_COUNT;
-			else if(!_boundary_requested)
-			{
-				_boundary_requested = true;
-				simulator->boundary_request.store(_barrier_gen + 1);
-			}
-			else if(simulator->boundary_done.load() == _barrier_gen + 1)
-			{
-				_boundary_requested = false;
-				_barrier_state = BarrierState::RESET_COUNT;
-			}
+			_barrier_state = BarrierState::RESET_COUNT;
 			break;
 
 		case BarrierState::RESET_COUNT:

@@ -36,18 +36,6 @@ void Simulator::new_unit_group()
 #define UNIT_LOOP_END }
 #endif
 
-void Simulator::service_barrier_observer()
-{
-    const uint32_t request = boundary_request.load();
-    if(!barrier_observer || request <= boundary_done.load()) return;
-    if(boundary_active != request)
-    {
-        boundary_active = request;
-        boundary_ready_cycle = current_cycle + barrier_observer(request);
-    }
-    if(current_cycle >= boundary_ready_cycle) boundary_done.store(request);
-}
-
 void Simulator::execute(uint delta, std::function<void()> interval_logger)
 {
 #ifdef USE_TBB
@@ -85,7 +73,6 @@ void Simulator::execute(uint delta, std::function<void()> interval_logger)
 				parallel_issue_cycles.overlap += pt && denoiser;
 			}
 			current_cycle++;
-            service_barrier_observer();
 			if(delta != 0 && current_cycle % delta == 0)
 				interval_logger();
 		}

@@ -37,14 +37,6 @@ public:
 	bool track_parallel_issue{false};
 	std::atomic_uint parallel_issue_mask{0};
 	ParallelIssueCycles parallel_issue_cycles;
-    //Optional checker called once for an accepted architectural global store.
-    //Callbacks must be thread-safe; they add no simulated requests or cycles.
-    std::function<void(uint64_t, uint32_t)> global_store_observer;
-    std::function<cycles_t(uint32_t)> barrier_observer;
-    std::atomic_uint boundary_request{0}, boundary_done{0};
-    uint32_t boundary_active{0};
-    cycles_t boundary_ready_cycle{0};
-    void service_barrier_observer();
     //Memory a TP writes and the matrix unit then reads (M2.6b). TP stores here are acknowledged and drop stale
     //cache copies on their way to DRAM; a thread's mma waits for its own acknowledgements (UnitTP).
     std::vector<std::pair<uint64_t,uint64_t>> mma_ordered_ranges;
