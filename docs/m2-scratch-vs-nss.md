@@ -50,9 +50,11 @@ M2.6e 数据出处：用 `scripts/m2/m2-6e-phase7-mma.py` 重跑 M1 Phase 7 矩�
 | B. scratch 做成可选通路 | 加参数，默认关闭，内存到内存照常可用；NSS 以后要用再单写一版 scratch 内核 | 不打断 NSS；`milestones.md` 的 M4 候选本就有「MMA 操作数通路」，两条通路可作对照实验 | M2 这边工作量最大（scratch 单元、地址窗口、TM 内同步、测试）；改的文件与 `nss` 重叠，要约好合并顺序 |
 | C. 直接换成 scratch | 取代内存到内存 | 结构最干净 | NSS 内核要大改，已有数据作废；期末前风险最高 |
 
-## 需要确认的事项
+## 需要确认的事项（已拍板，2026-12-07）
 
-- [ ] NSS 的 M3 实验是否就按内存到内存定下来
-- [ ] 是否打算做 scratch 版的 NSS 卷积内核
-- [ ] `nss` 推 Milestone_2 的时间点，好让 M2.7 在那之后再改 `unit-mma`、`unit-tp`、`main.cpp`
-- [ ] `docs/milestones.md` 的 M3 仍写 DLSS RR，与 `nss-plan` 改为 Arm NSS 不一致，由谁更新
+- [x] **路线选方案 B（scratch 做成可选通路，默认关闭 / 保留 mem-to-mem）**：当前正在跑的 mem-to-mem 全尺寸 1080p（`960×540 -> 1920×1080`）串/并行作为保底与对照基线继续跑完；同时支持 M4 对比两条操作数通路。
+- [x] **会写 scratch 版 NSS 卷积内核**：`PreProcess`、`PostProcess`、14 层拓扑和 Host 加载器无需改动，只需重写 `nss_conv_layer_tile`（约 100 行，TM 内多线程协作复用 64 KB scratchpad：4 组并行 tile × 12 KB = 48 KB 喂满 4 个 MMA engine，余下空间可缓存权重）。需要 Andy 的 M2.7 提供：
+  1. 每 TM 的 64 KB scratchpad 地址窗口（TP 可读写，`UnitMMA` 的 `A/C/D` 可指向它）；
+  2. TM 内局部同步指令 `tm_barrier()`（仅同步本 TM 内线程，不碰全局原子寄存器）。
+- [x] **合并顺序**：`nss` 分支（已通过全尺寸 `960×540 -> 1920×1080` 模拟校验、45,587/45,587 MMA ok、`128×64` 串/并行 SHA-256 一致以及全部 M2 MMA 单元测试）**现在立即合入 `Milestone_2`**，供 Andy 直接在统一基线上推进 M2.7，避免 `unit-mma.hpp` / `unit-tp.cpp` / `main.cpp` 与 `MemoryRequest::Flags` 产生冲突。
+- [x] **`docs/milestones.md` 的 M3**：由 `nss` 侧同步更新为 Arm NSS v1 真实权重与串/并行对照（保留原 DLSS RR 方案说明作历史背景）。
