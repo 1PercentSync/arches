@@ -460,9 +460,34 @@ std::string check_descriptor()
 	const uint32_t w = MMADesc::encode(5, 10);   // mma t0, a0
 	expect(w == 0x0005128bu && (w & 0x7f) == 0x0b && ((w >> 12) & 7) == 1 && ((w >> 7) & 31) == 5 && ((w >> 15) & 31) == 10 && (w >> 20) == 0, "encode(t0, a0) = 0x0005128b");
 
+	// M2.3c: the unit's check agrees with the reference's validate (two independent implementations) for
+	// descriptors without the address flag, within the maximum tile and below 4 GB. Bases are drawn from a
+	// small pool so that overlaps, touching ranges and in-place cases are frequent.
+	uint32_t disagree = 0, statuses[4] = {};
+	for(int t = 0; t < 200000; ++t)
+	{
+		auto base = [&]() { return uint64_t(0x10000 + 16 * rng.below(64)); };
+		MMADesc::Fields x{base(), base(), base(), base(), 0, 0, 0, 0, rng.below(9), rng.below(9), rng.below(9)};
+		x.lda = x.k + rng.below(3) - (rng.below(8) == 0);
+		x.ldb = x.k + rng.below(3) - (rng.below(8) == 0);
+		x.ldc = x.n + rng.below(3) - (rng.below(8) == 0);
+		x.ldd = x.n + rng.below(3) - (rng.below(8) == 0);
+		if(rng.below(4) == 0) { x.d = x.c; x.ldd = x.ldc; }
+		const MMADesc::Status unit = MMADesc::check(x, 0, 64, 64, 64);
+		const Shape s{x.m, x.n, x.k, x.lda, x.ldb, x.ldc, x.ldd};
+		const Status ref = MMARef::validate(s, reinterpret_cast<const uint16_t*>(uintptr_t(x.a)), reinterpret_cast<const uint16_t*>(uintptr_t(x.bt)),
+			reinterpret_cast<const float*>(uintptr_t(x.c)), reinterpret_cast<const float*>(uintptr_t(x.d)));
+		disagree += uint32_t(unit) != uint32_t(ref);
+		++statuses[uint32_t(ref)];
+	}
+	expect(disagree == 0, "MMADesc::check agrees with MMARef::validate on 200000 random descriptors");
+	expect(statuses[0] > 1000 && statuses[1] > 1000 && statuses[2] > 1000 && statuses[3] > 1000, "random descriptors cover all four statuses");
+
 	char word[16];
 	std::snprintf(word, sizeof(word), "0x%08x", w);
-	return "\"passed\": " + std::to_string(passed) + ", \"total\": " + std::to_string(total) + ", \"word_mma_t0_a0\": \"" + word + "\"";
+	return "\"passed\": " + std::to_string(passed) + ", \"total\": " + std::to_string(total) + ", \"word_mma_t0_a0\": \"" + word + "\"" +
+		", \"check_vs_validate_disagree\": " + std::to_string(disagree) + ", \"status_mix\": [" + std::to_string(statuses[0]) + ", " +
+		std::to_string(statuses[1]) + ", " + std::to_string(statuses[2]) + ", " + std::to_string(statuses[3]) + "]";
 }
 
 int main(int argc, char** argv)

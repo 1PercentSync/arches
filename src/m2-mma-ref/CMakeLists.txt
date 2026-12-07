@@ -13,3 +13,21 @@ set_target_properties(m2-mma-ref-test PROPERTIES FOLDER "Applications")
 if(COMMAND arches_set_output_dirs)
   arches_set_output_dirs(m2-mma-ref-test)
 endif()
+
+# M2.3c: cycle-level checks of the placeholder matrix unit, built from the simulator's own headers.
+add_executable(m2-mma-unit-test unit-test.cpp)
+target_include_directories(m2-mma-unit-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../arches-v2"
+  "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../external")
+target_compile_features(m2-mma-unit-test PRIVATE cxx_std_20)
+target_compile_options(m2-mma-unit-test PRIVATE
+  $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+if(TARGET TBB::tbb)
+  target_link_libraries(m2-mma-unit-test PRIVATE TBB::tbb)
+endif()
+set_target_properties(m2-mma-unit-test PROPERTIES FOLDER "Applications")
+if(COMMAND arches_set_output_dirs)
+  arches_set_output_dirs(m2-mma-unit-test)
+endif()

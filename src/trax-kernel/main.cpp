@@ -267,6 +267,46 @@ inline static void stack_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_MMA
+#ifndef __riscv
+#error "mma-test runs on the simulator only: its error cases pass addresses the host must not touch"
+#endif
+//Built by `make riscv/mma-test` (M2.3c). Every work item issues the descriptor cases below on its TM's matrix
+//unit, waits for each status and stores it. The placeholder unit only checks descriptors; the matrices are
+//never read. Framebuffer: pixels [0, 64) hold the matrices the descriptors point to, then MMA_TEST_CASES
+//statuses per work item. scripts/m2/check-mma-test.py checks them.
+constexpr uint32_t MMA_TEST_CASES = 11;
+inline static void mma_test(const TRaXKernelArgs& args)
+{
+	uint8_t* base = reinterpret_cast<uint8_t*>(args.framebuffer);
+	const uint16_t* a = reinterpret_cast<const uint16_t*>(base);        //A  2x3 FP16, bytes [0, 12)
+	const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + 64);  //Bt 2x3 FP16, bytes [64, 76)
+	float* c = reinterpret_cast<float*>(base + 128);                    //C  2x2 FP32, bytes [128, 144)
+	float* d = reinterpret_cast<float*>(base + 192);                    //D  2x2 FP32, bytes [192, 208)
+	const uint16_t* far_bt = reinterpret_cast<const uint16_t*>(uintptr_t(bt) + 0x100000000ull);
+	const uint32_t items = (args.framebuffer_size - 64) / MMA_TEST_CASES;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		//k comes from a fresh load, so a descriptor register is still waiting for it when mma issues:
+		//this exercises the TP's six-register dependency check.
+		const uint32_t k = 3 * (*(volatile const uint32_t*)&args.framebuffer_width != 0);
+		uint16_t on_stack[8] = {};
+		uint32_t* s = args.framebuffer + 64 + i * MMA_TEST_CASES;
+		s[0]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 3, 3, 2, 2));                                //0 valid
+		s[1]  = mma_wait(mma(a, bt, c, d, 2, 2, 0, 3, 3, 2, 2));                                //1 k = 0
+		s[2]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 2, 3, 2, 2));                                //2 lda < k
+		s[3]  = mma_wait(mma(a, bt, c, reinterpret_cast<float*>(base), 2, 2, k, 3, 3, 2, 2));   //3 D overlaps A
+		s[4]  = mma_wait(mma(a, bt, c, d, 65, 2, k, 3, 3, 2, 2));                               //4 m above the 64 maximum
+		s[5]  = mma_wait(mma(a, far_bt, c, d, 2, 2, k, 3, 3, 2, 2));                            //5 Bt above 4 GB
+		s[6]  = mma_wait(mma(on_stack, bt, c, d, 2, 2, k, 3, 3, 2, 2));                         //5 A on the thread stack
+		s[7]  = mma_wait(mma(a, bt, c, c, 2, 2, k, 3, 3, 2, 2));                                //0 D == C in place
+		s[8]  = mma_wait(mma(a, bt, c, d, 2, 2, k, 70000, 3, 2, 2));                            //6 lda does not fit 16 bits, not issued
+		s[9]  = mma_wait(mma(a, bt, c, c + 4, 2, 2, k, 3, 3, 2, 2));                            //0 D right after C
+		s[10] = mma_wait(mma(a, bt, c, c, 2, 2, k, 3, 3, 2, 3));                                //3 D == C with a different ld
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -325,6 +365,8 @@ int main()
 	den_args_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_STACK
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA
+	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL

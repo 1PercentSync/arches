@@ -127,6 +127,32 @@ inline Fields from_payload(const uint8_t payload[PAYLOAD_BYTES], uint8_t& flags)
 	return f;
 }
 
+// Matrix-unit side: the status a unit answers for a descriptor, in this order of precedence:
+// address flag, zero dimension, stride, maximum tile, data beyond 4 GB, illegal overlap of D.
+// Without the flag and within the maximum tile it agrees with MMARef::validate (checked on the host).
+inline Status check(const Fields& f, uint8_t flags, uint32_t max_m, uint32_t max_n, uint32_t max_k)
+{
+	if(flags & FLAG_ADDRESS_RANGE) return Status::BadAddress;
+	if(!f.m || !f.n || !f.k) return Status::BadShape;
+	if(f.lda < f.k || f.ldb < f.k || f.ldc < f.n || f.ldd < f.n) return Status::BadStride;
+	if(f.m > max_m || f.n > max_n || f.k > max_k) return Status::TooLarge;
+
+	// Byte range [begin, end) each matrix touches; the last row stops at its last element (no padding).
+	struct Range { uint64_t begin, end; };
+	auto range = [](uint64_t base, uint32_t rows, uint32_t cols, uint32_t ld, uint32_t bytes) -> Range {
+		return {base, base + (uint64_t(rows - 1) * ld + cols) * bytes};
+	};
+	const Range a = range(f.a, f.m, f.k, f.lda, 2), bt = range(f.bt, f.n, f.k, f.ldb, 2);
+	const Range c = range(f.c, f.m, f.n, f.ldc, 4), d = range(f.d, f.m, f.n, f.ldd, 4);
+	if(a.end > 0x100000000ull || bt.end > 0x100000000ull || c.end > 0x100000000ull || d.end > 0x100000000ull) return Status::BadAddress;
+
+	auto overlap = [](Range x, Range y) { return x.begin < y.end && y.begin < x.end; };
+	if(overlap(d, a) || overlap(d, bt)) return Status::BadAlias;
+	const bool in_place = f.c == f.d && f.ldc == f.ldd;
+	if(!in_place && overlap(d, c)) return Status::BadAlias;
+	return Status::Ok;
+}
+
 // 32-bit instruction word, for tests and disassembly checks.
 inline uint32_t encode(uint32_t rd, uint32_t rs1)
 {

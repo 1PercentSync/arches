@@ -72,6 +72,10 @@ public:
 		set_param("logging-interval", 10000);
 		set_param("arch-name", "TRaX");
 		set_param("max-rays", 0); //0: the hardware preset's RT core ray capacity
+		//M2 matrix unit (M2.3c placeholder): cycles from accepting an mma to returning its status, and the
+		//largest tile one mma may describe. Placeholder values until the M2.4 timing model.
+		set_param("mma-latency", 16);
+		set_param("mma-max-m", 64); set_param("mma-max-n", 64); set_param("mma-max-k", 64);
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");
 		set_param("framebuffer-width", 1024);

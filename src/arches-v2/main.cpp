@@ -6,6 +6,7 @@
 #include "trax-kernel/include.hpp"
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
+#include "units/unit-mma.hpp"
 #include "rr-e-host.hpp"
 #include "m1-metrics.hpp"
 #include "mma-desc.hpp"
@@ -716,6 +717,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	std::vector<Units::UnitThreadScheduler*> thread_schedulers;
 	std::vector<UnitRTCore*> rtcs;
 	std::vector<Units::UnitTexture*> tus;
+	std::vector<Units::UnitMMA*> mmas;
 	std::vector<UnitL1Cache*> l1ds;
 	std::vector<std::vector<Units::UnitBase*>> unit_tables; unit_tables.reserve(num_tms);
 	std::vector<std::vector<Units::UnitSFU*>> sfu_lists; sfu_lists.reserve(num_tms);
@@ -821,6 +823,14 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("RT core rays: %u per TM\n", rtc_config.max_rays);
 #endif
 
+	Units::UnitMMA::Configuration mma_config;
+	mma_config.num_clients = num_tps;
+	if(sim_config.get_int("mma-latency") < 1) throw std::invalid_argument("mma-latency must be at least 1");
+	mma_config.latency = sim_config.get_int("mma-latency");
+	mma_config.max_m = sim_config.get_int("mma-max-m");
+	mma_config.max_n = sim_config.get_int("mma-max-n");
+	mma_config.max_k = sim_config.get_int("mma-max-k");
+
 	for(uint tm_index = 0; tm_index < num_tms; ++tm_index)
 	{
 		std::vector<Units::UnitBase*> unit_table((uint)ISA::RISCV::InstrType::NUM_TYPES, nullptr);
@@ -882,6 +892,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		simulator.register_unit(tus.back());
 		mem_list.push_back(tus.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
+
+		//M2 matrix unit, M2.3c placeholder: checks mma descriptors and returns a status after a fixed
+		//latency. It has no cache port and moves no data, so kernels without mma see no timing change.
+		mmas.push_back(_new Units::UnitMMA(mma_config));
+		simulator.register_unit(mmas.back());
+		mem_list.push_back(mmas.back());
+		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM8] = mmas.back();
 
 	#if TRAX_USE_RT_CORE
 		if(!run_rr && !run_parallel_test)
@@ -1379,6 +1396,19 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		}
 	}
 
+	{
+		Units::UnitMMA::Log mma_log;
+		for(auto* mma : mmas) mma_log.accumulate(mma->log);
+		if(mma_log.requests > 0)
+		{
+			print_header("MMA Unit");
+			printf("MMA requests: %llu\n", (unsigned long long)mma_log.requests);
+			printf("MMA statuses: ok %llu, bad-shape %llu, bad-stride %llu, bad-alias %llu, too-large %llu, bad-address %llu\n",
+				(unsigned long long)mma_log.statuses[0], (unsigned long long)mma_log.statuses[1], (unsigned long long)mma_log.statuses[2],
+				(unsigned long long)mma_log.statuses[3], (unsigned long long)mma_log.statuses[4], (unsigned long long)mma_log.statuses[5]);
+		}
+	}
+
     if(metrics_enabled)
     {
         std::ostringstream json;
@@ -1449,6 +1479,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& l1d : l1ds) delete l1d;
 	for(auto& thread_scheduler : thread_schedulers) delete thread_scheduler;
 	for(auto& rtc : rtcs) delete rtc;
+	for(auto& mma : mmas) delete mma;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
 	if(!rr_ok) throw std::runtime_error("workload validation failed");
