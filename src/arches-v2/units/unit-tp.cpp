@@ -285,6 +285,16 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		stalling_instr_type = ISA::RISCV::InstrType::STORE;
 		return false;
 	}
+	//M2.7c: barrier, barrier_group and tm_barrier wait the same way, so stores to the TM scratchpad (and fenced
+	//global stores) made before a barrier are visible to every thread released by it. Threads that never made
+	//such a store never wait here, so kernels without scratchpad or fenced stores keep their timing.
+	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && thread.instr_info.encoding == ISA::RISCV::Encoding::U &&
+		thread.stores_awaiting_ack != 0)
+	{
+		phase = DecodePhase::DATA_HAZARD;
+		stalling_instr_type = ISA::RISCV::InstrType::STORE;
+		return false;
+	}
 
 	//check for pipline hazards
 	if(_unit_table[(uint)thread.instr_info.instr_type])
@@ -377,6 +387,8 @@ void UnitTP::clock_fall()
 					if(i != 0 && thread.int_regs_pending[i]) { log.mma_descriptor_stalls++; break; }
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && stall_type == ISA::RISCV::InstrType::STORE)
 				log.mma_store_fence_stalls++;
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM5 && stall_type == ISA::RISCV::InstrType::STORE)
+				log.barrier_store_wait_stalls++;
 		}
 		else if(stall_phase == DecodePhase::PIPLINE_HAZARD)
 		{

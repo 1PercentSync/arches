@@ -620,6 +620,50 @@ inline static void scratch_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_TM_BARRIER
+//Built by `make riscv/tm-barrier-test` (M2.7c). Scratchpad data passed between threads of one TM. Every thread
+//owns slot s = tp * 4 + thread of 16 bytes (run with --max-threads=4) and reads the slot of its partner, the
+//same thread index on TP tp ^ 1, which is another TP of the same TM:
+//  round 1: write own slot, tm_barrier, read partner, tm_barrier (nobody overwrites before every read)
+//  round 2: write own slot, barrier (global), read partner, tm_barrier
+//Pixels 4g..4g+3 (g = the thread's global index): thrdid, round-1 read, round-2 read, 0xA5000000 | the last
+//tm_barrier count (3). scripts/m2/check-tm-barrier.py recomputes what each partner wrote.
+inline static uint32_t tmb_value(uint32_t tm, uint32_t slot, uint32_t round)
+{
+	uint32_t x = (tm << 16) ^ (slot << 4) ^ round ^ 0x9e3779b9u;
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+inline static void tm_barrier_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id), tp = tp_index(id), th = thread_index(id);
+	const uint32_t slot = tp * 4u + th, partner = (tp ^ 1u) * 4u + th;
+	volatile uint32_t* own = reinterpret_cast<volatile uint32_t*>(scratch_base() + slot * 16u);
+	volatile uint32_t* other = reinterpret_cast<volatile uint32_t*>(scratch_base() + partner * 16u);
+	const uint32_t g = (tm * 64u + tp) * 4u + th;
+	uint32_t* out = args.framebuffer + 4u * g;
+	const bool fits = 4u * g + 3u < args.framebuffer_size;
+
+	*own = tmb_value(tm, slot, 1);
+	tm_barrier();
+	const uint32_t r1 = *other;
+	tm_barrier();
+	*own = tmb_value(tm, slot, 2);
+	barrier();
+	const uint32_t r2 = *other;
+	const uint32_t count = tm_barrier();
+	if(fits)
+	{
+		out[0] = id;
+		out[1] = r1;
+		out[2] = r2;
+		out[3] = 0xA5000000u | count;
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL || TRAX_KERNEL_PARALLEL_NSS
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -731,6 +775,8 @@ int main()
 	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_SCRATCH
 	scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_TM_BARRIER
+	tm_barrier_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL_NSS
 	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL_NSS
@@ -1013,6 +1059,8 @@ int main(int argc, char* argv[])
 	auto entry = mma_fence_test;
 #elif TRAX_KERNEL_TEST_SCRATCH
 	auto entry = scratch_test;
+#elif TRAX_KERNEL_TEST_TM_BARRIER
+	auto entry = tm_barrier_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

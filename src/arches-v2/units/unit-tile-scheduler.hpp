@@ -22,6 +22,11 @@ namespace Units {
 //  the work index is reset, fchthrd() after a barrier starts again from 0, so a kernel can run
 //  several work loops separated by barriers.
 //
+//  tm_barrier (address 12, M2.7c): the same local count, but released as soon as every thread of this TM
+//  has arrived: no register file, no store drain, no work-index reset. The TP issues every barrier only
+//  after the thread's scratchpad and fenced stores are acknowledged (UnitTP), so a released tm_barrier
+//  orders the TM scratchpad between its threads. Its count is this TM's own and is not in log.barriers.
+//
 //  A barrier only completes when all `num_tps * num_threads` threads of every TM arrive, so a
 //  kernel that uses it must keep every thread alive until after its last barrier. The barrier does
 //  not invalidate caches: data written before it is in DRAM afterwards, but a cache line that was
@@ -32,6 +37,7 @@ public:
 	const static paddr_t FCHTHRD_ADDRESS = 0x0;
 	const static paddr_t BARRIER_ADDRESS = 0x4;
 	const static paddr_t GROUP_BARRIER_ADDRESS = 0x8;
+	const static paddr_t TM_BARRIER_ADDRESS = 0xC;
 
 	//Atomic register file layout
 	const static uint REG_WORK = 0;                //next work index
@@ -82,13 +88,16 @@ private:
 	uint32_t _barrier_gen{0};
 	bool _boundary_requested{false};
 	bool _barrier_is_group{false};
+	bool _barrier_is_tm{false};      //the current waiters are at a tm_barrier
+	uint32_t _tm_barrier_count{0};   //tm_barriers this TM has completed
 
 public:
 	struct Log
 	{
 		uint64_t barriers{0};
 		uint64_t barrier_wait_cycles{0}; //cycles from the first local arrival to release, summed over barriers
-		void reset() { barriers = 0; barrier_wait_cycles = 0; }
+		uint64_t tm_barriers{0}, tm_barrier_wait_cycles{0}; //the same for tm_barrier, kept apart
+		void reset() { barriers = 0; barrier_wait_cycles = 0; tm_barriers = 0; tm_barrier_wait_cycles = 0; }
 	}
 	log;
 
@@ -126,14 +135,20 @@ public:
 			MemoryRequest request = _request_network.read(0);
 			if(request.type == MemoryRequest::Type::BARRIER)
 			{
-				_assert(request.paddr == BARRIER_ADDRESS || request.paddr == GROUP_BARRIER_ADDRESS);
+				_assert(request.paddr == BARRIER_ADDRESS || request.paddr == GROUP_BARRIER_ADDRESS || request.paddr == TM_BARRIER_ADDRESS);
 				const bool is_group = (request.paddr == GROUP_BARRIER_ADDRESS);
+				const bool is_tm = (request.paddr == TM_BARRIER_ADDRESS);
 				if(_barrier_waiters.empty())
 				{
 					_barrier_first_arrival = simulator->current_cycle;
 					_barrier_is_group = is_group;
+					_barrier_is_tm = is_tm;
 				}
-				else _assert(_barrier_is_group == is_group);
+				else if(_barrier_is_group != is_group || _barrier_is_tm != is_tm)
+				{
+					printf("Thread scheduler %u: threads of one TM reached different kinds of barrier (tm_barrier, barrier, barrier_group)\n", _tm_index);
+					std::abort();
+				}
 				_barrier_waiters.push_back(request);
 			}
 			else
@@ -254,6 +269,13 @@ private:
 		{
 		case BarrierState::IDLE:
 			_assert(_barrier_waiters.size() == _barrier_expected);
+			if(_barrier_is_tm)
+			{
+				//Every thread of this TM has arrived: nothing else to wait for.
+				++_tm_barrier_count;
+				_barrier_state = BarrierState::RELEASE;
+				break;
+			}
 			_barrier_state = BarrierState::READ_GEN;
 			[[fallthrough]];
 
@@ -310,10 +332,10 @@ private:
 			{
 				_barrier_released.assign(_barrier_waiters.size(), false);
 				_barrier_num_released = 0;
-				if(!_barrier_is_group) _current_offset = _block_size; //drop the cached work block: the index was reset
+				if(!_barrier_is_group && !_barrier_is_tm) _current_offset = _block_size; //drop the cached work block: the index was reset
 			}
 
-			uint32_t generation = _barrier_gen + 1;
+			uint32_t generation = _barrier_is_tm ? _tm_barrier_count : _barrier_gen + 1;
 			for(uint i = 0; i < _barrier_waiters.size(); ++i)
 			{
 				if(_barrier_released[i] || !_return_network.is_write_valid(_barrier_waiters[i].port)) continue;
@@ -325,8 +347,16 @@ private:
 
 			if(_barrier_num_released == _barrier_waiters.size())
 			{
-				log.barriers++;
-				log.barrier_wait_cycles += simulator->current_cycle - _barrier_first_arrival;
+				if(_barrier_is_tm)
+				{
+					log.tm_barriers++;
+					log.tm_barrier_wait_cycles += simulator->current_cycle - _barrier_first_arrival;
+				}
+				else
+				{
+					log.barriers++;
+					log.barrier_wait_cycles += simulator->current_cycle - _barrier_first_arrival;
+				}
 				_barrier_waiters.clear();
 				_barrier_released.clear();
 				_barrier_state = BarrierState::IDLE;

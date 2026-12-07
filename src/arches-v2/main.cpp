@@ -125,6 +125,18 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 		req.vaddr = Units::UnitThreadScheduler::GROUP_BARRIER_ADDRESS;
 		return req;
 	}),
+	InstructionInfo(0x6, "tm_barrier", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
+	{
+		//M2.7c TM barrier (docs/m2-scratchpad.md): released once every thread of this TM has issued one; rd gets
+		//this TM's count of completed tm_barriers. Like barrier, the TP issues it only after the thread's
+		//scratchpad stores are acknowledged, so it orders the TM scratchpad between the TM's threads.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::BARRIER;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::TM_BARRIER_ADDRESS;
+		return req;
+	}),
 };
 
 const static InstructionInfo isa_custom0_funct3[8] =
@@ -1506,6 +1518,23 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			print_header("Thread Scheduler");
 			printf("Barriers: %llu\n", (unsigned long long)(barriers / thread_schedulers.size()));
 			printf("Barrier wait cycles: %.0f (per barrier, first local arrival to release, averaged over TMs)\n", (double)wait_cycles / barriers);
+		}
+	}
+
+	{
+		//M2.7c: tm_barriers are counted per TM (TMs use them independently), apart from the barriers above.
+		uint64_t tm_barriers = 0, tm_wait_cycles = 0;
+		for(auto* scheduler : thread_schedulers)
+		{
+			tm_barriers += scheduler->log.tm_barriers;
+			tm_wait_cycles += scheduler->log.tm_barrier_wait_cycles;
+		}
+		if(tm_barriers > 0)
+		{
+			print_header("TM Barrier");
+			printf("TM barriers: %llu (summed over TMs), wait cycles %.0f per tm_barrier (first local arrival to release)\n",
+				(unsigned long long)tm_barriers, (double)tm_wait_cycles / tm_barriers);
+			printf("Barrier store-acknowledgement wait stall cycles: %llu\n", (unsigned long long)tp_log.barrier_store_wait_stalls);
 		}
 	}
 

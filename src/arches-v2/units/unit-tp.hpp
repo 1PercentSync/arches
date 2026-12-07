@@ -138,6 +138,7 @@ public:
 		uint64_t mma_store_fence_stalls{0}; //cycles an mma waited for its thread's acknowledged stores
 		uint64_t mma_ordered_stores{0};     //stores into mma_ordered_ranges, each acknowledged by DRAM
 		uint64_t scratch_loads{0}, scratch_stores{0}; //TP accesses to the TM scratchpad (M2.7b)
+		uint64_t barrier_store_wait_stalls{0};        //cycles a barrier waited for the thread's store acknowledgements (M2.7c)
 
 	public:
 		Log() { reset(); }
@@ -156,6 +157,7 @@ public:
 			mma_store_fence_stalls = 0;
 			mma_ordered_stores = 0;
 			scratch_loads = scratch_stores = 0;
+			barrier_store_wait_stalls = 0;
 		}
 
 		void accumulate(const Log& other)
@@ -174,6 +176,7 @@ public:
 			mma_ordered_stores += other.mma_ordered_stores;
 			scratch_loads += other.scratch_loads;
 			scratch_stores += other.scratch_stores;
+			barrier_store_wait_stalls += other.barrier_store_wait_stalls;
 		}
 
 		void profile_instruction(vaddr_t pc)
