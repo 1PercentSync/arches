@@ -60,3 +60,14 @@ M2.6e 数据出处：用 `scripts/m2/m2-6e-phase7-mma.py` 重跑 M1 Phase 7 矩�
   2. TM 内局部同步指令 `tm_barrier()`（仅同步本 TM 内线程，不碰全局原子寄存器）。
 - [x] **合并顺序**：`nss` 分支（已通过全尺寸 `960×540 -> 1920×1080` 模拟校验、45,587/45,587 MMA ok、`128×64` 串/并行 SHA-256 一致以及全部 M2 MMA 单元测试）**已合入 `origin/Milestone_2`**，Andy 可直接在最新 `Milestone_2` 上开工 M2.7，无合并冲突。
 - [x] **`docs/milestones.md` 的 M3**：已同步更新为 Arm NSS v1。
+
+## 给 M2.7 的前置请求：请先提交接口头文件
+
+为方便两边并行推进（底层硬件实现完全不影响内核逻辑），**请 Andy 优先先定并提交 M2.7 的公共接口头文件**（参考 M2.2 先定 `include/mma-desc.hpp` 和 `src/trax-kernel/custom-instr.hpp` 包装的做法）。头文件落盘后，NSS 侧可立即按真实接口重写 `nss_conv_layer_tile` 并在原生 `trax` 跑通 1080p 验证，等硬件实现完成直接编译上模拟器即可。
+
+头文件只需明确以下 4 项软件可见约定：
+
+1. **Scratchpad 地址窗口与容量**：每 TM 的 scratchpad 基址与大小常量（建议 `>= 64 KB/TM`，足以容纳 4 个并行 tile `4 × (4 KB A + 8 KB D) = 48 KB` + `8 KB` 共享 `Bt`），以及 TP 侧访问方式（是否直接通过该地址窗口的普通 load/store 指针读写）。
+2. **`mma()` 操作数域与检查规则**：明确 `a`、`bt`、`c`、`d` 各自允许指向 scratchpad 还是全局内存（例如是否允许 `Bt` 留全局或也要求搬进 scratchpad；是否继续支持 `C == D` 原地累加；零初值 `C` 是否仍需提供或支持传空指针/零块），以及地址对齐和 `MMADesc::check` 规则。
+3. **TM 内局部同步 `tm_barrier()`**：自定义指令编码和 `custom-instr.hpp` 包装签名，明确语义为同步本 TM 全部活跃线程（`num_tp * num_threads`），且保证本 TM 在 barrier 前写入 scratchpad 的数据对同 TM 后续 load 与 `mma()` 均可见（不涉及全局原子寄存器、不阻塞其它 TM）。
+4. **原生 `trax`（`#ifndef __riscv`）桩实现**：在头文件/包装里约定好宿主机原生编译时的 scratch 地址与 `tm_barrier()` 退化行为，确保同一份 NSS kernel 两端都能直接编译验证。
