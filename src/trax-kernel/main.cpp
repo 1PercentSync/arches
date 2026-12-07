@@ -5,13 +5,9 @@
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
 #include "nss.hpp"
-#ifdef TRAX_ENABLE_RR_E
-#include "rr-e.hpp"
-#endif
 
 #ifndef __riscv
 #include "sim-config.hpp"
-#include "rr-e-host.hpp"
 #include "nss-v1-host.hpp"
 #endif
 
@@ -696,8 +692,6 @@ int main()
 	mma_sync_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_FENCE
 	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif defined(TRAX_ENABLE_RR_E)
-	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL_NSS
 	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL_NSS
@@ -810,20 +804,6 @@ int main(int argc, char* argv[])
 		}
 		catch(const std::exception& e) { fprintf(stderr, "NSS error: %s\n", e.what()); return 1; }
 	}
-
-    if(workload=="rr-e-core") {
-        try {
-            Arches::RREHost data(sim_config);
-            if(!sim_config.get_string("rr-dump-dir").empty())data.dump(sim_config.get_string("rr-dump-dir")+"/before");
-            data.run(sim_config.get_string("rr-dump-dir").empty()?std::string():sim_config.get_string("rr-dump-dir")+"/stages"); data.report(std::cout,data.args);
-            if(!sim_config.get_string("rr-output").empty()) {
-                std::ofstream out(sim_config.get_string("rr-output"));
-                if(!out) throw std::runtime_error("cannot open RR report"); data.report(out,data.args);
-            }
-            data.dump(sim_config.get_string("rr-dump-dir"));
-            return data.validate(data.args)?0:1;
-        } catch(const std::exception&e) {fprintf(stderr,"RR error: %s\n",e.what());return 1;}
-    }
 
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string dataset_dir = sim_config.get_string("dataset-dir");
