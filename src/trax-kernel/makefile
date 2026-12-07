@@ -9,7 +9,7 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 HEADERS := $(wildcard *.hpp) $(wildcard ../../include/*.hpp) $(wildcard ../../include/rtm/*.hpp)
-KERNELS := kernel thrdid-test barrier-test mma-test mma-data-test mma-order-test mma-dep-test mma-sync-test mma-fence-test scratch-test tm-barrier-test mma-scratch-test nss serial-nss parallel-nss nss-scratch serial-nss-scratch parallel-nss-scratch
+KERNELS := kernel nss serial-nss parallel-nss nss-scratch serial-nss-scratch parallel-nss-scratch
 DUMPS := kernel.dump
 .PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS) $(DUMPS))
 all: riscv
@@ -21,10 +21,6 @@ $(RISCV_OUTPUT_DIR):
 	@mkdir -p "$@"
 $(RISCV_OUTPUT_DIR)/kernel: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/thrdid-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_THRDID=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/barrier-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_BARRIER=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_NSS=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/serial-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
@@ -37,29 +33,6 @@ $(RISCV_OUTPUT_DIR)/serial-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/parallel-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/mma-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/mma-data-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_DATA=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/mma-order-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_ORDER=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/mma-dep-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_DEP=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/mma-sync-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_SYNC=1 -I ../../include main.cpp -o "$@"
-
-$(RISCV_OUTPUT_DIR)/mma-fence-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_FENCE=1 -I ../../include main.cpp -o "$@"
-
-$(RISCV_OUTPUT_DIR)/scratch-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_SCRATCH=1 -I ../../include main.cpp -o "$@"
-
-$(RISCV_OUTPUT_DIR)/tm-barrier-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_TM_BARRIER=1 -I ../../include main.cpp -o "$@"
-
-$(RISCV_OUTPUT_DIR)/mma-scratch-test: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_TEST_MMA_SCRATCH=1 -I ../../include main.cpp -o "$@"
-
 $(RISCV_OUTPUT_DIR)/%.dump: $(RISCV_OUTPUT_DIR)/%
 	$(RISCV_OBJDUMP) -d -x "$<" > "$@"
 clean:

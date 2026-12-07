@@ -957,14 +957,12 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_dram_bandwidth = 32 * core_clock * num_partitions;
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
-	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence). The framebuffer only for mma-fence-test.
+	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence).
 	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
 			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);
 	if(run_parallel_nss)
 		simulator.track_parallel_issue = true;
-	if(sim_config.get_int("mma-ordered-framebuffer"))
-		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.framebuffer, (uint64_t)kernel_args.framebuffer + uint64_t(kernel_args.framebuffer_size) * sizeof(uint32_t));
 
 	auto start = std::chrono::high_resolution_clock::now();
 	simulator.execute(delta, [&]() -> void

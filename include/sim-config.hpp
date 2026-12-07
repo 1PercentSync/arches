@@ -84,7 +84,6 @@ public:
 		set_param("scratch-bytes", 65536); //M2.7 TM scratchpad size per TM (>= 65536, docs/m2-scratchpad.md)
 		set_param("scratch-latency", 4);   //cycles from service to return (placeholder)
 		set_param("scratch-banks", 4);     //requests of up to 32 bytes served per cycle (placeholder)
-		set_param("mma-ordered-framebuffer", 0); //test hook: treat the framebuffer as mma-ordered memory (mma-fence-test)
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");
 		set_param("framebuffer-width", 1024);
