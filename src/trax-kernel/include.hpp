@@ -3,6 +3,7 @@
 #include "parallel-layout.hpp"
 #include "fp16.hpp"
 #include "nss-v1.hpp"
+#include "scratchpad.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -66,12 +67,10 @@ struct TRaXKernelArgs
 	float* parallel_den_output_alt;
     uint32_t serial_buffers; //Appended: 1 legacy control, 2 matched mutable-output slots.
 
-	//M2.6c, appended: buffers of the -mma denoiser kernels (TRAX_DEN_MMA), built by the host when --den-mma=1.
+	//M2.6c, appended: the -mma denoiser kernels (TRAX_DEN_MMA), set up by the host when --den-mma=1. They work in the
+	//TM scratchpad (M2.7f, den_scratch_*), with parallel_layout giving the denoiser team of every TM.
 	uint32_t den_mma;
-	uint32_t den_workspace_stride; //bytes per window, den_mma_workspace_stride(den_channels)
 	uint16_t* den_weights_h;       //FP16 copy of den_weights, same indexing: the projections are the Bt operands
-	float* den_zero;               //64 x 32 zeros, the C operand of the first K chunk
-	uint8_t* den_workspace;        //per window: A = the normalised keys [96][C] FP16, then qk and v [96][32] FP32
 
 	//Arm NSS v1 Low (appended so all M1/M2 field offsets stay intact)
 	NssV1::Args nss;
@@ -93,9 +92,12 @@ inline float* m1_denoiser_output(const TRaXKernelArgs& args, uint32_t frame, uin
     return m1_frame_slot(frame, buffers) ? args.parallel_den_output_alt : args.den_tokens + values;
 }
 
-//M2.6c workspace of one window. Each part starts on a 128-byte boundary, so windows never share a sector.
-inline uint32_t den_mma_a_bytes(uint32_t channels) { return (96u * channels * 2u + 127u) & ~127u; }
-inline uint32_t den_mma_workspace_stride(uint32_t channels) { return den_mma_a_bytes(channels) + 2u * 96u * 32u * 4u; }
+//M2.7f: the -mma denoiser's part of the TM scratchpad, for the one window a TM's team works on at a time:
+//A = the normalised keys [96][C] FP16, Bt = the pass's query/key and value projections [2][32][C] FP16, then qk and v
+//[96][32] FP32 each. Each part starts on a 128-byte boundary (Scratchpad::ALIGN). C = 128 fills the 64 KB exactly.
+inline uint32_t den_scratch_a_bytes(uint32_t channels) { return (96u * channels * 2u + 127u) & ~127u; }
+inline uint32_t den_scratch_bt_bytes(uint32_t channels) { return (2u * 32u * channels * 2u + 127u) & ~127u; }
+inline uint32_t den_scratch_bytes(uint32_t channels) { return den_scratch_a_bytes(channels) + den_scratch_bt_bytes(channels) + 2u * 96u * 32u * 4u; }
 
 inline uint64_t denoiser_window_count(const TRaXKernelArgs& args)
 {

@@ -14,7 +14,9 @@ two bounds. With S the sum of |key_c * w_c| over both projections:
 --path mma requires |out - ref| <= B16 everywhere, and that at least half of the elements show an error above
 2^-18 (|key| + S): 64 times above FP32 rounding, 64 times below FP16 rounding, so it shows the FP16 path really ran
 (--path fp32 must have none there). With --log (a simulator run of the -mma kernel) it also requires every mma
-status to be ok and checks the request and store counts the kernel must produce.
+status to be ok and checks the counts the kernel must produce (M2.7f, operands in the TM scratchpad): mma requests;
+no matrix-unit traffic through the L1 and no fenced stores; the matrix unit's scratchpad sector loads and stores;
+DRAM stores only for the output tokens and the framebuffer; two named TM barrier rounds per window.
 """
 import argparse, math, re, struct, sys
 from PIL import Image
@@ -82,6 +84,31 @@ def load(path):
     im = Image.open(path).convert("RGBA").transpose(Image.Transpose.FLIP_TOP_BOTTOM)  # written bottom row first
     return im.tobytes()
 
+def scratch_traffic(windows, c):
+    """Matrix-unit scratchpad sector loads and stores of the -mma denoiser (src/trax-kernel/denoiser.hpp, den_team_pass):
+    per window and K chunk four products; each instruction loads every distinct 32-byte sector of A, Bt and (after the
+    first chunk) C = D, and stores D row by row in sector pieces. Offsets follow den_scratch_* (128-byte aligned parts)."""
+    a_bytes = (96 * c * 2 + 127) & ~127
+    bt_bytes = (2 * 32 * c * 2 + 127) & ~127
+    qk = a_bytes + bt_bytes
+    def sectors(base, rows, ld, row_bytes, eb):
+        out = set()
+        for r in range(rows):
+            begin = base + r * ld * eb
+            out.update(range(begin & ~31, begin + row_bytes, 32))
+        return out
+    loads = stores = 0
+    for k0 in range(0, c, 64):
+        k = min(64, c - k0)
+        for p in range(4):
+            row0, rows = (64, 32) if p & 1 else (0, 64)
+            d = qk + (0 if p < 2 else 96 * 32 * 4) + row0 * 32 * 4
+            s = sectors(row0 * c * 2 + k0 * 2, rows, c, k * 2, 2) | sectors(a_bytes + (0 if p < 2 else 32 * c * 2) + k0 * 2, 32, c, k * 2, 2)
+            if k0: s |= sectors(d, rows, 32, 128, 4)
+            loads += len(s)
+            stores += rows * 4  # 128-byte rows on 128-byte boundaries: four sector pieces each
+    return windows * loads, windows * stores
+
 def check_log(log, w, h, c, checked):
     windows, chunks = (w // 8) * (h // 8), (c + 63) // 64
     def last(pattern):
@@ -90,20 +117,24 @@ def check_log(log, w, h, c, checked):
     problems = []
     requests = last(r"^MMA requests: (\d+)")
     ok = last(r"^MMA statuses: ok (\d+)")
-    traffic = last(r"^MMA traffic: sector loads (\d+), stores (\d+)")
+    l1 = last(r"^MMA traffic: sector loads (\d+), stores (\d+)")
+    sp = last(r"^MMA scratchpad traffic: sector loads (\d+), stores (\d+)")
     ordered = last(r"^MMA ordered stores: (\d+)")
     stores = last(r"^Stores: (\d+)")
+    named = last(r"^Named TM barriers: (\d+)")
     want_requests = windows * 4 * chunks
-    want_sector_stores = windows * chunks * 2 * 96 * 32 * 4 // 32       # D rewritten by every K chunk
-    want_ordered = windows * 96 * c // 4                                 # FP16 keys, four per 8-byte store
-    want_stores = windows * 64 * c + want_ordered + want_sector_stores + checked
-    print(f"mma requests {requests} (want {want_requests}), ok {ok}, sector stores {traffic[1] if traffic else None} "
-          f"(want {want_sector_stores}), ordered stores {ordered} (want {want_ordered}), DRAM stores {stores} (want {want_stores})")
+    want_sp = list(scratch_traffic(windows, c))
+    want_stores = windows * 64 * c + checked                            # output tokens and the framebuffer copy only
+    print(f"mma requests {requests} (want {want_requests}), ok {ok}, L1 traffic {l1} (want [0, 0]), scratchpad traffic {sp} "
+          f"(want {want_sp}), ordered stores {ordered} (want 0), DRAM stores {stores} (want {want_stores}), "
+          f"named barrier rounds {named} (want {2 * windows})")
     if requests != want_requests: problems.append("mma request count")
     if ok != requests: problems.append("not every mma status is ok")
-    if not traffic or traffic[1] != want_sector_stores: problems.append("matrix-unit sector store count")
-    if ordered != want_ordered: problems.append("ordered (fenced) store count")
+    if l1 != [0, 0]: problems.append("matrix-unit traffic through the L1")
+    if sp != want_sp: problems.append("matrix-unit scratchpad traffic")
+    if ordered != 0: problems.append("fenced stores")
     if stores != want_stores: problems.append("DRAM store count")
+    if named != 2 * windows: problems.append("named TM barrier rounds")
     return problems
 
 def main():

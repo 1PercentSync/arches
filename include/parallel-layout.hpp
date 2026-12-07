@@ -26,6 +26,16 @@ struct ParallelWork
 	uint32_t stride;
 };
 
+//M2.7f: the denoiser workers of one TM working as a team (a CTA): team `index` of `count` denoiser TMs, this worker's
+//rank in it and the team's size.
+struct ParallelTeam
+{
+	uint32_t index;
+	uint32_t count;
+	uint32_t rank;
+	uint32_t size;
+};
+
 // Preconditions: units >= 2 and 1 <= requested_percent <= 99.
 // Keep planning and simulation on the same integer allocation rule.
 constexpr uint32_t parallel_pt_units(uint32_t units, uint32_t requested_percent)
@@ -76,6 +86,14 @@ struct ParallelLayout
 		const uint32_t tm = worker.rank / workers_per_tm;
 		const uint32_t lane = worker.rank % workers_per_tm;
 		return {lane * denoiser_tms + tm, denoiser_workers};
+	}
+
+	//The team of a denoiser worker: the denoiser workers of its TM, ranked as work() numbers its lanes.
+	ParallelTeam denoiser_team(const ParallelWorker& worker) const
+	{
+		const uint32_t denoiser_tms = split == ParallelSplit::ByTM ? num_tms - pt_units : num_tms;
+		const uint32_t workers_per_tm = denoiser_worker_count() / denoiser_tms;
+		return {worker.rank / workers_per_tm, denoiser_tms, worker.rank % workers_per_tm, workers_per_tm};
 	}
 
 	ParallelWorker worker(uint32_t tm, uint32_t tp, uint32_t slot) const

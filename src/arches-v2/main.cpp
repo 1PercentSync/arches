@@ -390,6 +390,11 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	{
 		args.parallel_layout = {num_tms, num_tps, num_threads, ParallelSplit::ByTM, num_tms};
 	}
+	else if(args.den_mma)
+	{
+		//M2.7f: serial and standalone -mma denoiser kernels: every thread of every TM is in its TM's denoiser team
+		args.parallel_layout = {num_tms, num_tps, num_threads, ParallelSplit::ByTM, 0u};
+	}
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));
 	args.camera = sim_config.camera;
@@ -487,17 +492,15 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 		heap_address += den_values * sizeof(float);
 	}
 
-	//M2.6c: buffers of the -mma denoiser kernels, after everything else so that no existing buffer moves
+	//M2.6c: the FP16 weights of the -mma denoiser kernels, after everything else so that no existing buffer moves.
+	//M2.7f: their keys, projections and results live in the TM scratchpad, which must hold den_scratch_bytes.
 	if(args.den_mma)
 	{
+		if(den_scratch_bytes(args.den_channels) > Scratchpad::BYTES)
+			throw std::invalid_argument("The -mma denoiser needs den_scratch_bytes(den-channels) <= 64 KB of scratchpad (den-channels <= 128)");
 		std::vector<uint16_t> den_weights_h;
 		generate_denoiser_mma_weights(den_weights, den_weights_h);
 		args.den_weights_h = write_vector(drams, xbar, 256, den_weights_h, heap_address);
-		args.den_zero = write_vector(drams, xbar, 256, std::vector<float>(64 * 32, 0.0f), heap_address);
-		heap_address = align_to(256, heap_address);
-		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
-		args.den_workspace = reinterpret_cast<uint8_t*>(heap_address);
-		heap_address += denoiser_window_count(args) * args.den_workspace_stride;
 		if(heap_address > (256ull << 20))
 			throw std::invalid_argument("Denoiser mma buffers exceed the readback window");
 	}
@@ -1108,9 +1111,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
 	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence). The framebuffer only for mma-fence-test.
-	if(kernel_args.den_workspace) //M2.6c: TPs write each window's FP16 keys here and the matrix unit reads them
-		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.den_workspace,
-			(uint64_t)kernel_args.den_workspace + denoiser_window_count(kernel_args) * kernel_args.den_workspace_stride);
 	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
 			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);

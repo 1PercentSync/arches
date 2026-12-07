@@ -8,11 +8,11 @@ Each case runs twice:
     scalar  the M1 kernels serial / parallel                      (both projections on the TPs, FP32)
     mma     serial-mma / parallel-mma with --den-mma=1 (M2.6c)    (both projections on the matrix unit, FP16 inputs)
 Checks, adapted from the M1 Phase 7 runner (E:/Arches/output/phase7-step7.6-20261130/run_sweep.py and
-metric_validation.py): phase / round structure, per-interval PT and denoiser work and stores (the mma variant adds
-the fenced FP16 key stores and the matrix unit's D stores), exact output coverage, the serialized metrics against
+metric_validation.py): phase / round structure, per-interval PT and denoiser work and stores (the same in both
+variants since M2.7f: the mma variant keeps keys and D in the TM scratchpad), exact output coverage, the serialized metrics against
 the printed master logs, the same layout within a variant, PT output bytes identical in all 16 runs, denoiser output
 identical within a variant and inside the error bound of scripts/m2/check-den-mma.py (E32 scalar, B16 mma), and
-every mma status ok with the expected request and fenced-store counts.
+every mma status ok with the expected request count, no fenced stores and two named TM barrier rounds per window.
 
     m2-6e-phase7-mma.py --runtime RUN_ALL_OUT/runtime [--dataset-dir DIR] [--out DIR] [--m1-summary JSON]
 
@@ -166,11 +166,9 @@ def sweep(a, s):
     F, PIX = prof['frames'], prof['pt_width'] * prof['pt_height']
     W, H, C = prof['den_width'], prof['den_height'], prof['den_channels']
     WINS, VALUES, CHUNKS = (W // 8) * (H // 8), W * H * C, (C + 63) // 64
-    # Per denoiser interval (one frame) the mma variant also stores the FP16 keys (four per 8-byte store, fenced),
-    # and the matrix unit rewrites D (qk and v, 96 x 32 FP32 each) once per K chunk in 32-byte sector pieces.
-    FENCED = WINS * 96 * C // 4
-    PIECES = WINS * CHUNKS * 2 * 96 * 32 * 4 // 32
-    EXTRA = {'scalar': (0, 0), 'mma': (FENCED + PIECES, 8 * FENCED + 32 * PIECES)}
+    # M2.7f: the mma variant keeps the FP16 keys and D in the TM scratchpad, so it stores to DRAM exactly what the
+    # scalar variant stores (M2.6c added the fenced key stores and the matrix unit's D stores here).
+    EXTRA = {'scalar': (0, 0), 'mma': (0, 0)}
     common = [s.arches, f'--config-dir={s.configs}', f'--dataset-dir={a.dataset_dir}', f"--scene-name={prof['scene']}",
               f"--framebuffer-width={prof['pt_width']}", f"--framebuffer-height={prof['pt_height']}", f"--bounces={prof['bounces']}",
               f'--den-width={W}', f'--den-height={H}', f'--den-channels={C}', '--den-passes=1', '--stack-size=65536',
@@ -237,9 +235,10 @@ def sweep(a, s):
                 mma = {'requests': last_int(r'^MMA requests: (\d+)', text), 'ok': last_int(r'^MMA statuses: ok (\d+)', text),
                        'fenced_stores': last_int(r'^MMA ordered stores: (\d+)', text),
                        'fence_stall_cycles': last_int(r'store-fence stall cycles: (\d+)', text),
-                       'status_wait_stall_cycles': last_int(r'^MMA status wait stall cycles: (\d+)', text)}
+                       'status_wait_stall_cycles': last_int(r'^MMA status wait stall cycles: (\d+)', text),
+                       'named_barriers': last_int(r'^Named TM barriers: (\d+)', text)}
                 assert mma['requests'] == F * WINS * 4 * CHUNKS and mma['ok'] == mma['requests'], (name, mma)
-                assert mma['fenced_stores'] == F * FENCED, (name, mma)
+                assert mma['fenced_stores'] == 0 and mma['named_barriers'] == F * WINS * 2, (name, mma)
             else:
                 assert last_int(r'^MMA requests: (\d+)', text) is None
             phase_cycles = None

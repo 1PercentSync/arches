@@ -54,48 +54,6 @@ struct DenoiserPassBuffers
 	float* output;
 };
 
-#if TRAX_DEN_MMA
-//M2.6c: the query/key and value projections of a window on the matrix unit (D = A x Bt, contract v1).
-//A: the normalised keys, converted to FP16 into the window's workspace, 96 x C. Bt: each projection [32][C] from
-//the host's FP16 copy of the weights. M = 96 runs as 64 + 32 rows; K = C in chunks of up to 64, where later
-//chunks accumulate in place (D == C). The four products of a chunk are issued together and then waited for, so
-//a TM with several engines works on them at once. The TP's store fence (M2.6b) makes the FP16 keys visible to
-//the unit; statuses are counted by the simulator and must all be ok. Returns qk; v follows it.
-inline static const float* den_mma_projections(const TRaXKernelArgs& args, const float* keys, const float* weights, uint32_t window)
-{
-	const uint32_t C = args.den_channels;
-	uint8_t* workspace = args.den_workspace + size_t(window) * args.den_workspace_stride;
-	const uint16_t* a = reinterpret_cast<const uint16_t*>(workspace);
-	float* qk = reinterpret_cast<float*>(workspace + den_mma_a_bytes(C));
-	float* v = qk + 96 * 32;
-	//Four FP16 keys per 8-byte store (C is a multiple of 8): a quarter of the stores, and of the fence's acknowledgements.
-	for(uint32_t e = 0; e < 96 * C; e += 4)
-	{
-		const uint64_t packed = uint64_t(fp32_to_fp16(keys[e])) | uint64_t(fp32_to_fp16(keys[e + 1])) << 16 |
-			uint64_t(fp32_to_fp16(keys[e + 2])) << 32 | uint64_t(fp32_to_fp16(keys[e + 3])) << 48;
-#ifdef _MSC_VER
-		memcpy(workspace + 2 * e, &packed, 8);
-#else
-		//memcpy keeps the store well defined (A is read as uint16_t); the alignment lets GCC emit one sd
-		__builtin_memcpy(static_cast<uint8_t*>(__builtin_assume_aligned(workspace, 8)) + 2 * e, &packed, 8);
-#endif
-	}
-
-	const uint16_t* bt_qk = args.den_weights_h + (weights - args.den_weights);
-	const uint16_t* bt_v = bt_qk + 32 * C;
-	for(uint32_t k0 = 0; k0 < C; k0 += 64)
-	{
-		const uint32_t k = C - k0 < 64 ? C - k0 : 64;
-		const uint32_t s0 = mma(a + k0, bt_qk + k0, k0 ? qk : args.den_zero, qk, 64, 32, k, C, C, 32, 32);
-		const uint32_t s1 = mma(a + 64 * C + k0, bt_qk + k0, k0 ? qk + 64 * 32 : args.den_zero, qk + 64 * 32, 32, 32, k, C, C, 32, 32);
-		const uint32_t s2 = mma(a + k0, bt_v + k0, k0 ? v : args.den_zero, v, 64, 32, k, C, C, 32, 32);
-		const uint32_t s3 = mma(a + 64 * C + k0, bt_v + k0, k0 ? v + 64 * 32 : args.den_zero, v + 64 * 32, 32, 32, k, C, C, 32, 32);
-		mma_wait(s0); mma_wait(s1); mma_wait(s2); mma_wait(s3);
-	}
-	return qk;
-}
-#endif
-
 //The block on one window, reading the pass's input region and weight set.
 //Weight set, in reading order: the key norm's gain [C], the query/key and the value projections [32][C] each
 inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers, uint32_t window)
@@ -133,10 +91,6 @@ inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuff
 	}
 
 	//Query/key and value projections of every key: C channels to 32
-#if TRAX_DEN_MMA
-	const float* qk = den_mma_projections(args, keys, weights, window);
-	const float* v = qk + 96 * 32;
-#else
 #ifdef _MSC_VER
 	auto* projection = static_cast<float*>(_alloca(32 * C * sizeof(float)));
 #else
@@ -147,7 +101,6 @@ inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuff
 	den_dots(qk, keys, 96, projection, 32, C);
 	den_load(projection, weights, 32 * C); weights += 32 * C;
 	den_dots(v, keys, 96, projection, 32, C);
-#endif
 
 	//The window's 64 tokens go to the pass's output region
 	for(uint32_t t = 0; t < 64; ++t)
@@ -157,9 +110,141 @@ inline static void den_window(const TRaXKernelArgs& args, const DenoiserPassBuff
 	}
 }
 
+#if TRAX_DEN_MMA
+//M2.7f: the -mma denoiser runs every window as a TM team (a CTA), with its operands in the TM scratchpad
+//(den_scratch_*: A = the normalised keys FP16, Bt = the pass's projections FP16, qk and v FP32). The team is the
+//denoiser workers of the TM (ParallelLayout::denoiser_team); team i of n takes windows i, i + n, ... and works on one
+//at a time:
+//  once per pass: the projections from the host's FP16 copy of the weights into the scratchpad, split over the team
+//  1. keys: rank r takes keys r, r + T, ...: loads, RMS norm with the gain, FP16 into A; keeps keys < 64 in FP32
+//  2. named barrier: A and Bt complete
+//  3. mma: per K chunk of up to 64 the four products (qk and v, rows 0..63 and 64..95), product p by rank p % T, so
+//     a TM with several engines works on them at once; the first chunk has a null C, later ones accumulate in place
+//  4. named barrier: qk and v complete
+//  5. output: token t (< 64) by the rank that normalised key t, reading qk and v from the scratchpad
+//The next window's mma waits at its step 2 for every rank's step 5, so two barriers per window suffice. The
+//arithmetic is that of the M2.6c version, so the output is bit for bit the same.
+constexpr uint32_t DEN_TEAM_BARRIER = 1; //tm_named_barrier id of the denoiser team
+
+inline static ParallelTeam den_team(const TRaXKernelArgs& args, const ParallelWorker& worker)
+{
+	ParallelTeam team = args.parallel_layout.denoiser_team(worker);
+#ifndef __riscv
+	//Native TMs are groups of 64 threads; the last one may hold fewer.
+	const uint32_t first = 64u * team.index;
+	if(_native_barrier_threads - first < team.size) team.size = _native_barrier_threads - first;
+#endif
+	return team;
+}
+
+inline static ParallelTeam den_team(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	return den_team(args, args.parallel_layout.worker(tm_index(id), tp_index(id), thread_index(id)));
+}
+
+//8 aligned bytes from src to dst, as one load and one store
+inline static void den_copy8(void* dst, const void* src)
+{
+#ifdef _MSC_VER
+	memcpy(dst, src, 8);
+#else
+	uint64_t x;
+	__builtin_memcpy(&x, __builtin_assume_aligned(src, 8), 8);
+	__builtin_memcpy(__builtin_assume_aligned(dst, 8), &x, 8);
+#endif
+}
+
+inline static void den_team_pass(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers, const ParallelTeam& team)
+{
+	const uint32_t windows = uint32_t(denoiser_window_count(args));
+	if(team.index >= windows) return; //the whole team: its members agree
+	const uint32_t C = args.den_channels, width = args.den_width, height = args.den_height;
+	const uint32_t T = team.size, r = team.rank;
+	uint8_t* sp = scratch_base();
+	uint16_t* a = reinterpret_cast<uint16_t*>(sp);
+	uint16_t* bt = reinterpret_cast<uint16_t*>(sp + den_scratch_a_bytes(C));
+	float* qk = reinterpret_cast<float*>(sp + den_scratch_a_bytes(C) + den_scratch_bt_bytes(C));
+	float* v = qk + 96 * 32;
+
+	//Weight set: the key norm's gain [C], then the query/key and the value projections [32][C] each
+	const uint16_t* bt_global = args.den_weights_h + (buffers.weights + C - args.den_weights);
+	for(uint32_t w = r; w < 16 * C; w += T) den_copy8(bt + 4 * w, bt_global + 4 * w);
+
+	const uint32_t kept = r < 64 ? (64 - r + T - 1) / T : 0; //keys < 64 of this rank, kept in FP32 for the output
+#ifdef _MSC_VER
+	auto* gain = static_cast<float*>(_alloca(C * sizeof(float)));
+	auto* mine = static_cast<float*>(_alloca((kept + 1) * C * sizeof(float)));
+#else
+	float gain[C];
+	float mine[(kept + 1) * C]; //the last C floats hold a key >= 64 while it is converted
+#endif
+	if(r < 96) den_load(gain, buffers.weights, C);
+
+	for(uint32_t window = team.index; window < windows; window += team.count)
+	{
+		const int32_t x0 = 8 * (window % (width / 8)), y0 = 8 * (window / (width / 8));
+
+		//1. keys
+		for(uint32_t k = r, i = 0; k < 96; k += T, ++i)
+		{
+			float* key = k < 64 ? mine + i * C : mine + kept * C;
+			den_load(key, buffers.input + den_key_token(k, x0, y0, width, height) * C, C);
+			float sum = 0x1p-13f;
+			for(uint32_t c = 0; c < C; ++c) sum += key[c] * key[c];
+#ifdef _MSC_VER
+			const float scale = 1.0f / std::sqrt(sum);
+#else
+			const float scale = 1.0f / __builtin_sqrtf(sum);
+#endif
+			for(uint32_t c = 0; c < C; ++c) key[c] *= scale * gain[c];
+			//Four FP16 keys per 8-byte store (C is a multiple of 8)
+			for(uint32_t e = 0; e < C; e += 4)
+			{
+				const uint64_t packed = uint64_t(fp32_to_fp16(key[e])) | uint64_t(fp32_to_fp16(key[e + 1])) << 16 |
+					uint64_t(fp32_to_fp16(key[e + 2])) << 32 | uint64_t(fp32_to_fp16(key[e + 3])) << 48;
+				den_copy8(a + k * C + e, &packed);
+			}
+		}
+
+		//2.
+		tm_named_barrier(DEN_TEAM_BARRIER, T);
+
+		//3. mma
+		for(uint32_t k0 = 0; k0 < C; k0 += 64)
+		{
+			const uint32_t k = C - k0 < 64 ? C - k0 : 64;
+			uint32_t status[4], issued = 0;
+			for(uint32_t p = r; p < 4; p += T)
+			{
+				const uint32_t row0 = (p & 1) ? 64 : 0, rows = (p & 1) ? 32 : 64;
+				const uint16_t* projection = p < 2 ? bt : bt + 32 * C;
+				float* d = (p < 2 ? qk : v) + row0 * 32;
+				status[issued++] = mma(a + row0 * C + k0, projection + k0, k0 ? d : nullptr, d, rows, 32, k, C, C, 32, 32);
+			}
+			for(uint32_t i = 0; i < issued; ++i) mma_wait(status[i]);
+		}
+
+		//4.
+		tm_named_barrier(DEN_TEAM_BARRIER, T);
+
+		//5. the window's 64 tokens go to the pass's output region
+		for(uint32_t t = r, i = 0; t < 64; t += T, ++i)
+		{
+			const float* key = mine + i * C;
+			float* token = buffers.output + ((y0 + t / 8) * width + x0 + t % 8) * C;
+			for(uint32_t c = 0; c < C; ++c) token[c] = key[c] + qk[t * 32 + c % 32] - v[t * 32 + c % 32]; //the projections stand in for the rest of the block
+		}
+	}
+}
+#endif
+
 //Process one pass, with synchronization and output validation handled by the caller.
 inline static void denoiser_pass(const TRaXKernelArgs& args, const DenoiserPassBuffers& buffers)
 {
+#if TRAX_DEN_MMA
+	den_team_pass(args, buffers, den_team(args)); //M2.7f: every TM's team takes its windows
+#else
 	const uint32_t num_windows = (args.den_width / 8) * (args.den_height / 8);
 	//fchthrd hands a TM 32 indices at a time, so one window per 32 indices spreads the windows over the TMs
 	for(uint32_t index = fchthrd(); index < num_windows * 32; index = fchthrd())
@@ -167,6 +252,7 @@ inline static void denoiser_pass(const TRaXKernelArgs& args, const DenoiserPassB
 		if(index % 32) continue;
 		den_window(args, buffers, index / 32);
 	}
+#endif
 }
 
 //Standalone denoiser with a barrier after each pass and framebuffer output for validation.

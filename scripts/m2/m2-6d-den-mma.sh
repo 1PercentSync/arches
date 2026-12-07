@@ -3,9 +3,9 @@
 # reference with a per-element error bound (check-den-mma.py). One pass of the standalone denoiser, per config:
 #   native scalar kernel   --path fp32   validates the reference on the FP32 kernel
 #   native -mma kernel     --path mma    the FP16 numerics alone (the matrix unit computed by MMARef)
-#   simulator denoiser-mma --path mma    the simulated matrix unit, plus mma statuses and request/store counts
+#   simulator denoiser-mma --path mma    the simulated matrix unit, plus mma statuses and the request, scratchpad,
+#                                        store and named-barrier counts (M2.7f: operands in the TM scratchpad)
 # Configs: 16x16 C=8 (M1 Phase 5/6 default), 32x32 C=32 (Phase 4 default), 16x16 C=128 (two K chunks).
-# For information only: the first config again with --mma-store-fence=0 (the M2.6b fence turned off).
 # Extra arguments go to the simulator runs only (e.g. --config-dir).
 #
 #   scripts/m2/m2-6d-den-mma.sh [OUT_DIR] [--extra-simulator-arg=...]
@@ -43,7 +43,7 @@ run_config() {  # name width height channels stack
     ( cd "$d/sim" && "$BIN" "${args[@]}" --den-mma=1 --max-threads=1 --stack-size="$stack" "${EXTRA[@]}" \
         --kernel-path="$KERNEL_DIR/denoiser-mma" > run.log 2>&1 )
     echo "== $name: $(grep -E '^Cycles:' "$d/sim/run.log" | tail -1)"
-    grep -E "^MMA (ordered stores|status wait|engine cycles)" "$d/sim/run.log" || true
+    grep -E "^MMA (scratchpad traffic|status wait|engine cycles)|^Named TM barriers" "$d/sim/run.log" || true
     "${PYTHON[@]}" "$CHECK" "$d/native-scalar/trax_out.png" "${dims[@]}" --path fp32 || ok=0
     "${PYTHON[@]}" "$CHECK" "$d/native-mma/trax_out.png" "${dims[@]}" --path mma || ok=0
     "${PYTHON[@]}" "$CHECK" "$d/sim/arches-out.png" "${dims[@]}" --path mma --log "$d/sim/run.log" || ok=0
@@ -51,12 +51,5 @@ run_config() {  # name width height channels stack
 run_config c8 16 16 8 65536
 run_config c32 32 32 32 65536
 run_config c128 16 16 128 131072
-
-d="$OUT/c8-no-fence"; mkdir -p "$d"
-( cd "$d" && "$BIN" --scene-name=cornell-box --framebuffer-width=256 --framebuffer-height=256 --dataset-dir="$DATASETS" \
-    --den-width=16 --den-height=16 --den-channels=8 --den-passes=1 --den-mma=1 --max-threads=1 --stack-size=65536 \
-    --mma-store-fence=0 "${EXTRA[@]}" --kernel-path="$KERNEL_DIR/denoiser-mma" > run.log 2>&1 ) || true
-echo "== information only, store fence off:"
-"${PYTHON[@]}" "$CHECK" "$d/arches-out.png" --width 16 --height 16 --channels 8 --path mma || true
 
 if [ "$ok" = 1 ]; then echo "M2.6d DENOISER MMA TEST PASS"; else echo "M2.6d DENOISER MMA TEST FAIL"; exit 1; fi

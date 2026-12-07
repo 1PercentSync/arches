@@ -863,6 +863,19 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 				trace_pixel(args, framebuffer, pixel);
 			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
+#if TRAX_DEN_MMA
+		//M2.7f: the denoiser workers of a TM work as one team (named TM barriers keep it apart from the TM's PT threads)
+		const ParallelTeam team = worker.is_pt ? ParallelTeam{} : den_team(args, worker);
+		if(!worker.is_pt && round > 0 && team.index < windows)
+		{
+			const uint32_t frame = round - 1u;
+			float* output = m1_denoiser_output(args, frame, 2);
+			const DenoiserPassBuffers buffers{args.den_tokens, args.den_weights, output};
+			mark_parallel_issue<ParallelIssueRole::Denoiser>();
+			den_team_pass(args, buffers, team);
+			mark_parallel_issue<ParallelIssueRole::Inactive>();
+		}
+#else
 		if(!worker.is_pt && round > 0 && work.first < windows)
 		{
 			const uint32_t frame = round - 1u;
@@ -873,6 +886,7 @@ inline static void parallel_kernel(const TRaXKernelArgs& args)
 				den_window(args, buffers, window);
 			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
+#endif
 		//Even idle threads take part so both groups finish before the next round reuses a slot.
 		barrier();
 	}
@@ -1156,19 +1170,17 @@ int main(int argc, char* argv[])
 	generate_denoiser_buffers(args, den_tokens, den_weights);
 	args.den_tokens = den_tokens.data();
 	args.den_weights = den_weights.data();
-	//M2.6c: buffers of the -mma denoiser kernels
+	//M2.6c: the FP16 weights of the -mma denoiser kernels (M2.7f: everything else they use is in the scratchpad)
 	std::vector<uint16_t> den_weights_h;
-	std::vector<float> den_zero;
-	std::vector<uint8_t> den_workspace;
 	if(args.den_mma)
 	{
+		if(den_scratch_bytes(args.den_channels) > Scratchpad::BYTES)
+		{
+			printf("The -mma denoiser needs den_scratch_bytes(den-channels) <= 64 KB of scratchpad (den-channels <= 128)\n");
+			return 1;
+		}
 		generate_denoiser_mma_weights(den_weights, den_weights_h);
-		den_zero.assign(64 * 32, 0.0f);
-		args.den_workspace_stride = den_mma_workspace_stride(args.den_channels);
-		den_workspace.resize(denoiser_window_count(args) * args.den_workspace_stride);
 		args.den_weights_h = den_weights_h.data();
-		args.den_zero = den_zero.data();
-		args.den_workspace = den_workspace.data();
 	}
 
 	printf("\nStarting Traversal\n");
@@ -1178,6 +1190,8 @@ int main(int argc, char* argv[])
 	uint thread_count = 1;
 	thread_count = max(std::thread::hardware_concurrency() - 2u, 1u);
 	set_native_barrier_threads(thread_count);
+	//M2.7f: native TMs are groups of 64 threads (thrdid()); the -mma denoiser's teams follow them (den_team())
+	if(args.den_mma) args.parallel_layout = {(thread_count + 63u) / 64u, thread_count < 64u ? thread_count : 64u, 1u, ParallelSplit::ByTM, 0u};
 #if TRAX_KERNEL_TEST_BARRIER
 	auto entry = barrier_test;
 #elif TRAX_KERNEL_TEST_DEN_ARGS
