@@ -11,6 +11,7 @@
 #include "units/unit-scratchpad.hpp"
 #include "mma-ref.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <deque>
 #include <string>
@@ -616,6 +617,205 @@ int main()
 			const bool full = !sp.request_port_write_valid(1) && sp.request_port_write_valid(0);
 			sp.clock_rise();
 			check(full && sp.request_port_write_valid(1), "scratchpad: a port holds queue_depth requests, and takes one more once one is served");
+		}
+	}
+
+	// 13. Matrix unit with scratchpad operands (M2.7d): random descriptors whose A, Bt, C (or a null C) and D each lie
+	//     in global memory (the fake L1) or in a real UnitScratchpad, two TPs and one or two engines. After the
+	//     answers, both spaces (every byte, padding and garbage included) equal MMARef applied to a copy of both;
+	//     operands in the scratchpad cause no L1 traffic and global ones no scratchpad traffic.
+	{
+		using Units::UnitScratchpad;
+		const uint64_t S = Scratchpad::BASE;
+		struct SRig
+		{
+			Simulator sim;
+			FakeMemory mem;
+			UnitScratchpad sp;
+			UnitMMA unit;
+			static UnitScratchpad::Configuration sp_config()
+			{
+				UnitScratchpad::Configuration c;
+				c.num_ports = 2; c.latency = 4; c.banks = 4; c.queue_depth = 4; // port 0: a TP, port 1: the matrix unit
+				return c;
+			}
+			static UnitMMA::Configuration config(FakeMemory* mem, UnitScratchpad* sp, bool write_ack, uint engines, uint macs)
+			{
+				UnitMMA::Configuration c = Rig::config(2, 3, macs, mem, write_ack, engines);
+				c.scratchpad = sp;
+				c.scratch_port = 1;
+				c.scratch_bytes = Scratchpad::BYTES;
+				return c;
+			}
+			SRig(bool write_ack, uint engines, uint macs) : mem(1 << 18, 7), sp(sp_config()), unit(config(&mem, &sp, write_ack, engines, macs))
+			{
+				mem.simulator = &sim; sp.simulator = &sim; unit.simulator = &sim;
+			}
+			// Writes bytes into the scratchpad through the TP port, as stores that stay inside one 32-byte block.
+			void preload(uint64_t offset, const std::vector<uint8_t>& data)
+			{
+				std::deque<MemoryRequest> q;
+				for(uint64_t p = 0; p < data.size();)
+				{
+					const uint64_t stop = std::min<uint64_t>(data.size(), ((offset + p) & ~31ull) + 32 - offset);
+					MemoryRequest r;
+					r.type = MemoryRequest::Type::STORE;
+					r.size = uint8_t(stop - p);
+					r.port = 0;
+					r.vaddr = S + offset + p;
+					r.flags.write_ack = 1;
+					std::memcpy(r.data, data.data() + p, r.size);
+					q.push_back(r);
+					p = stop;
+				}
+				size_t acks = 0, want = q.size();
+				for(uint64_t cycle = 0; cycle < 100000 && acks < want; ++cycle)
+				{
+					sp.clock_rise();
+					while(sp.return_port_read_valid(0)) { sp.read_return(0); ++acks; }
+					if(!q.empty() && sp.request_port_write_valid(0)) { sp.write_request(q.front()); q.pop_front(); }
+					sp.clock_fall();
+				}
+				_assert(acks == want);
+			}
+			std::vector<Returned> run(std::vector<std::deque<MemoryRequest>> pending)
+			{
+				std::vector<Returned> out;
+				size_t expected = 0;
+				for(auto& q : pending) expected += q.size();
+				for(uint64_t cycle = 0; cycle < 2000000 && out.size() < expected; ++cycle)
+				{
+					mem.clock_rise(); sp.clock_rise(); unit.clock_rise(); // main.cpp registers the scratchpad before the matrix unit
+					for(uint p = 0; p < pending.size(); ++p)
+						if(unit.return_port_read_valid(p))
+						{
+							MemoryReturn ret = unit.read_return(p);
+							BitStack58 dst = ret.dst;
+							const uint32_t thread = uint32_t(dst.pop(4));
+							const ISA::RISCV::DstReg reg(uint16_t(dst.pop(9)));
+							out.push_back({cycle, p, thread, uint32_t(reg.index), ret.data_u32, ret.size});
+						}
+					for(uint p = 0; p < pending.size(); ++p)
+						if(!pending[p].empty() && unit.request_port_write_valid(p)) { unit.write_request(pending[p].front()); pending[p].pop_front(); }
+					unit.clock_fall(); sp.clock_fall(); mem.clock_fall();
+				}
+				return out;
+			}
+		};
+		auto sectors_of = [](uint64_t base, uint32_t rows, uint32_t ld, uint32_t row_bytes, uint32_t eb, std::vector<uint64_t>& list) {
+			for(uint32_t x = 0; x < rows; ++x)
+				for(uint64_t a = (base + uint64_t(x) * ld * eb) & ~31ull; a < base + uint64_t(x) * ld * eb + row_bytes; a += 32) list.push_back(a);
+		};
+		auto count_unique = [](std::vector<uint64_t> list) { std::sort(list.begin(), list.end()); return uint64_t(std::unique(list.begin(), list.end()) - list.begin()); };
+
+		Rng rng{0x53435241ull};
+		uint32_t cases = 0, bad_bytes = 0, bad_traffic = 0, null_c = 0, all_scratch = 0, mixed = 0;
+		for(int t = 0; t < 80; ++t)
+		{
+			const bool write_ack = rng.below(2);
+			SRig rig(write_ack, 1 + rng.below(2), 1 + rng.below(64));
+			MMADesc::Fields f{};
+			f.m = 1 + rng.below(16); f.n = 1 + rng.below(16); f.k = 1 + rng.below(32);
+			f.lda = f.k + rng.below(4); f.ldb = f.k + rng.below(4); f.ldc = f.n + rng.below(4); f.ldd = f.n + rng.below(4);
+			bool in_s[5];
+			for(bool& x : in_s) x = rng.below(2);
+			f.a  = in_s[0] ? S + 0x0000 + 2 * rng.below(64) : 0x01000 + 2 * rng.below(64);
+			f.bt = in_s[1] ? S + 0x2000 + 2 * rng.below(64) : 0x08000 + 2 * rng.below(64);
+			f.c  = in_s[2] ? S + 0x4000 + 4 * rng.below(64) : 0x10000 + 4 * rng.below(64);
+			f.d  = in_s[3] ? S + 0x6000 + 4 * rng.below(64) : 0x20000 + 4 * rng.below(64);
+			const uint64_t d2 = in_s[4] ? S + 0x8000 + 4 * rng.below(64) : 0x30000 + 4 * rng.below(64); // second TP's D
+			const bool has_c = rng.below(4) != 0;
+			if(!has_c) { f.c = 0; ++null_c; }
+			else if(rng.below(4) == 0) { f.d = f.c; f.ldd = f.ldc; } // in place, in either space
+			const bool every_scratch = in_s[0] && in_s[1] && (!has_c || in_s[2]) && in_s[3];
+			all_scratch += every_scratch;
+			mixed += !every_scratch && (in_s[0] || in_s[1] || (has_c && in_s[2]) || in_s[3]);
+
+			// Both spaces: garbage everywhere, then the operands. g and s are the host copies MMARef works on.
+			std::vector<uint8_t> g(rig.mem.bytes.size()), sc(0xa000);
+			for(auto& b : g) b = uint8_t(rng.next());
+			for(auto& b : sc) b = uint8_t(rng.next());
+			auto at = [&](uint64_t addr) { return addr >= S ? sc.data() + (addr - S) : g.data() + addr; };
+			for(uint32_t i = 0; i < f.m; ++i)
+				for(uint32_t q = 0; q < f.k; ++q)
+				{
+					const uint16_t h = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					std::memcpy(at(f.a + (uint64_t(i) * f.lda + q) * 2), &h, 2);
+				}
+			for(uint32_t j = 0; j < f.n; ++j)
+				for(uint32_t q = 0; q < f.k; ++q)
+				{
+					const uint16_t h = uint16_t((rng.below(2) << 15) | ((13 + rng.below(4)) << 10) | rng.below(1024));
+					std::memcpy(at(f.bt + (uint64_t(j) * f.ldb + q) * 2), &h, 2);
+				}
+			if(has_c)
+				for(uint32_t i = 0; i < f.m; ++i)
+					for(uint32_t j = 0; j < f.n; ++j)
+					{
+						const float c = MMARef::fp16_to_fp32(uint16_t((rng.below(2) << 15) | ((14 + rng.below(4)) << 10) | rng.below(1024)));
+						std::memcpy(at(f.c + (uint64_t(i) * f.ldc + j) * 4), &c, 4);
+					}
+			rig.mem.bytes = g;
+			rig.preload(0, sc);
+
+			MMADesc::Fields f2 = f;
+			f2.d = d2; f2.ldd = f.n + rng.below(4);
+			const MMARef::Shape s1{f.m, f.n, f.k, f.lda, f.ldb, f.ldc, f.ldd}, s2{f.m, f.n, f.k, f.lda, f.ldb, f.ldc, f2.ldd};
+			auto ref = [&](const MMARef::Shape& s, const MMADesc::Fields& x) {
+				return MMARef::mma(s, reinterpret_cast<const uint16_t*>(at(x.a)), reinterpret_cast<const uint16_t*>(at(x.bt)),
+					has_c ? reinterpret_cast<const float*>(at(x.c)) : nullptr, reinterpret_cast<float*>(at(x.d)));
+			};
+			// The second instruction reads A, Bt, C before the first may have written D over C, so it gets its own C copy
+			// only when the first is in place; to keep the two independent, an in-place first instruction runs alone.
+			const bool two = f.d != f.c;
+			const bool ref_ok = ref(s1, f) == MMARef::Status::Ok && (!two || ref(s2, f2) == MMARef::Status::Ok);
+
+			std::vector<std::deque<MemoryRequest>> q(2);
+			q[0].push_back(make_request(f, 0, 9, 1));
+			if(two) q[1].push_back(make_request(f2, 1, 10, 2));
+			const auto r = rig.run(q);
+			++cases;
+			bool ok = ref_ok && r.size() == (two ? 2u : 1u);
+			for(const auto& x : r) ok &= x.status == 0;
+			ok &= rig.mem.bytes == g && std::memcmp(rig.sp.data(), sc.data(), sc.size()) == 0;
+			bad_bytes += !ok;
+
+			// Traffic per space.
+			std::vector<uint64_t> gl, sl;
+			auto add = [&](uint64_t base, uint32_t rows, uint32_t ld, uint32_t row_bytes, uint32_t eb) { sectors_of(base, rows, ld, row_bytes, eb, base >= S ? sl : gl); };
+			add(f.a, f.m, f.lda, f.k * 2, 2); add(f.bt, f.n, f.ldb, f.k * 2, 2);
+			if(has_c) add(f.c, f.m, f.ldc, f.n * 4, 4);
+			const uint64_t per = two ? 2 : 1, gload = count_unique(gl) * per, sload = count_unique(sl) * per;
+			const uint64_t gstore_bytes = (f.d < S ? uint64_t(f.m) * f.n * 4 : 0) + (two && d2 < S ? uint64_t(f.m) * f.n * 4 : 0);
+			const bool traffic_ok = rig.mem.loads == gload && rig.unit.log.sector_loads == gload && rig.unit.log.scratch_loads == sload &&
+				rig.mem.store_bytes == gstore_bytes && rig.unit.log.store_bytes == gstore_bytes &&
+				rig.sp.log.bytes_written == sc.size() + uint64_t(f.m) * f.n * 4 * per - gstore_bytes &&
+				rig.sim.stores_in_flight == 0 && rig.mem.same_cycle_writes == 0;
+			bad_traffic += !traffic_ok;
+		}
+		check(bad_bytes == 0, std::to_string(cases) + " random scratch/global descriptors (" + std::to_string(all_scratch) + " all in scratch, " +
+			std::to_string(mixed) + " mixed, " + std::to_string(null_c) + " null C): status 0, both spaces equal MMARef on a copy of both");
+		check(bad_traffic == 0, "scratch operands load only through the scratchpad port, global ones only through the L1; D bytes go to their own space; stores_in_flight back to 0");
+
+		// D in the scratchpad is answered only after the scratchpad acknowledged every piece, even with write_ack off.
+		{
+			SRig rig(false, 1, 64);
+			const MMADesc::Fields f{0x1000, 0x2000, 0, S + 0x100, 8, 8, 8, 8, 8, 8, 8};
+			std::vector<std::deque<MemoryRequest>> q(2);
+			q[0].push_back(make_request(f, 0, 9, 1));
+			const auto r = rig.run(q);
+			check(r.size() == 1 && r[0].status == 0 && rig.unit.log.scratch_stores == 8 && rig.sp.log.stores == 8 && rig.unit.log.ack_cycles > 0 &&
+				rig.mem.stores == 0, "D in the scratchpad (write_ack off): 8 row stores, all acknowledged before the answer, no DRAM store");
+		}
+		// An operand crossing the end of the window: BadAddress, no traffic in either space.
+		{
+			SRig rig(true, 1, 64);
+			const MMADesc::Fields f{S + Scratchpad::BYTES - 64, 0x2000, 0, 0x3000, 8, 8, 8, 8, 8, 8, 8};
+			std::vector<std::deque<MemoryRequest>> q(2);
+			q[0].push_back(make_request(f, 0, 9, 1));
+			const auto r = rig.run(q);
+			check(r.size() == 1 && r[0].status == uint32_t(MMADesc::Status::BadAddress) && rig.mem.loads == 0 && rig.sp.log.loads == 0 &&
+				rig.sp.log.stores == 0, "A crossing the end of the scratchpad window: BadAddress, no traffic");
 		}
 	}
 

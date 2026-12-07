@@ -1008,20 +1008,24 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		mem_list.push_back(tus.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM3] = tus.back();
 
-		//M2 matrix unit (memory to memory): reads A, Bt, C and writes D through its own L1 port. It issues
-		//nothing while no mma is in flight, so kernels without mma should see no timing change.
-		mma_config.cache = l1ds.back();
-		mma_config.store_group = tm_store_group;
-		mmas.push_back(_new Units::UnitMMA(mma_config));
-		simulator.register_unit(mmas.back());
-		mem_list.push_back(mmas.back());
-		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM8] = mmas.back();
-
 		//M2.7b: the TM scratchpad. TPs reach it by address (UnitTP), not through the unit table; it is in mem_list so
 		//the TPs collect its returns. It serves nothing until a kernel touches the window, so timing is unchanged otherwise.
 		scratchpads.push_back(_new Units::UnitScratchpad(scratch_config));
 		simulator.register_unit(scratchpads.back());
 		mem_list.push_back(scratchpads.back());
+
+		//M2 matrix unit: reads A, Bt, C and writes D through its own L1 port, or through its own scratchpad port
+		//(num_tps) for operands in the scratchpad window (M2.7d). It issues nothing while no mma is in flight, so
+		//kernels without mma should see no timing change.
+		mma_config.cache = l1ds.back();
+		mma_config.store_group = tm_store_group;
+		mma_config.scratchpad = scratchpads.back();
+		mma_config.scratch_port = num_tps;
+		mma_config.scratch_bytes = scratch_config.bytes;
+		mmas.push_back(_new Units::UnitMMA(mma_config));
+		simulator.register_unit(mmas.back());
+		mem_list.push_back(mmas.back());
+		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM8] = mmas.back();
 
 	#if TRAX_USE_RT_CORE
 		if(!run_nss && !run_parallel_test)
@@ -1550,6 +1554,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				(unsigned long long)mma_log.statuses[3], (unsigned long long)mma_log.statuses[4], (unsigned long long)mma_log.statuses[5]);
 			printf("MMA traffic: sector loads %llu, stores %llu (%llu bytes), multiply-adds %llu\n",
 				(unsigned long long)mma_log.sector_loads, (unsigned long long)mma_log.sector_stores, (unsigned long long)mma_log.store_bytes, (unsigned long long)mma_log.macs);
+			printf("MMA scratchpad traffic: sector loads %llu, stores %llu\n", (unsigned long long)mma_log.scratch_loads, (unsigned long long)mma_log.scratch_stores);
 			printf("MMA engine cycles (summed over TMs): fetch %llu, compute %llu, store %llu, ack wait %llu\n",
 				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles, (unsigned long long)mma_log.ack_cycles);
 			printf("MMA engines: %u per TM, busy engine-cycles %llu, at most %llu busy in one TM\n", mma_config.engines,

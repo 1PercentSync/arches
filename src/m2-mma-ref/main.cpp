@@ -450,16 +450,54 @@ std::string check_descriptor()
 	const MMADesc::Fields g = MMADesc::from_registers(r);
 	expect(g.m == f.m && g.n == f.n && g.k == f.k, "shape register high bits ignored");
 
-	// Any address above 4 GB: vaddr 0 and the range flag.
+	// Any address above 4 GB and outside the scratchpad window's 32-bit offset range: vaddr 0 and the range flag.
 	for(int which = 0; which < 4; ++which)
 	{
 		MMADesc::Fields h = f;
 		uint64_t* addresses[4] = {&h.a, &h.bt, &h.c, &h.d};
-		*addresses[which] = 0x100000000ull + 64;
+		*addresses[which] = Scratchpad::BASE + 0x100000000ull + 64;
 		uint8_t flags = 0;
 		const uint64_t v = MMADesc::to_payload(h, payload);
 		MMADesc::from_payload(payload, flags);
-		expect(v == 0 && flags == MMADesc::FLAG_ADDRESS_RANGE, "address " + std::to_string(which) + " above 4 GB sets the flag");
+		expect(v == 0 && flags == MMADesc::FLAG_ADDRESS_RANGE, "address " + std::to_string(which) + " above 4 GB, not scratch, sets the flag");
+	}
+
+	// M2.7d: an address in the scratchpad window travels as its offset with its own scratch bit and comes back whole;
+	// vaddr is A only while A is global.
+	for(int which = 0; which < 4; ++which)
+	{
+		MMADesc::Fields h = f;
+		uint64_t* addresses[4] = {&h.a, &h.bt, &h.c, &h.d};
+		*addresses[which] = Scratchpad::BASE + 0x1240;
+		uint8_t flags = 0;
+		const uint64_t v = MMADesc::to_payload(h, payload);
+		const MMADesc::Fields back = MMADesc::from_payload(payload, flags);
+		expect(flags == uint8_t(MMADesc::FLAG_SCRATCH_A << which) && back.a == h.a && back.bt == h.bt && back.c == h.c && back.d == h.d &&
+			v == (which == 0 ? 0 : h.a), "scratch address " + std::to_string(which) + " round trip with its scratch bit");
+	}
+
+	// M2.7d: check rules for scratch operands and a null C (16x16x16 tile, scratchpad of 64 KB).
+	{
+		const uint64_t S = Scratchpad::BASE, G = 0x10000;
+		auto st = [](uint64_t a, uint64_t bt, uint64_t c, uint64_t d, uint64_t scratch_bytes) {
+			const MMADesc::Fields x{a, bt, c, d, 16, 16, 16, 16, 16, 16, 16};
+			uint8_t flags = 0;
+			uint8_t p[MMADesc::PAYLOAD_BYTES];
+			MMADesc::to_payload(x, p);
+			return MMADesc::check(MMADesc::from_payload(p, flags), flags, 64, 64, 64, scratch_bytes);
+		};
+		using St = MMADesc::Status;
+		expect(st(S, S + 512, 0, S + 1024, 65536) == St::Ok, "all in scratch with a null C is Ok");
+		expect(st(S, G, G + 0x1000, S + 1024, 65536) == St::Ok, "mixed scratch and global operands are Ok");
+		expect(st(S, S + 512, 0, S + 1024, 0) == St::BadAddress, "scratch operands without a scratchpad are BadAddress");
+		expect(st(S + 65536 - 512, G, 0, G + 0x1000, 65536) == St::Ok, "A ending exactly at the window end is Ok");
+		expect(st(S + 65536 - 510, G, 0, G + 0x1000, 65536) == St::BadAddress, "A crossing the window end is BadAddress");
+		expect(st(G, G + 512, 0, S + 65536 - 1020, 65536) == St::BadAddress, "D crossing the window end is BadAddress");
+		expect(st(G, G + 512, 0, G + 0x1000, 65536) == St::Ok, "global with a null C is Ok");
+		expect(st(G, G + 512, 2, G + 0x1000, 65536) == St::BadAddress, "a nonzero misaligned C is still BadAddress");
+		expect(st(S, S + 512, 0, S + 256, 65536) == St::BadAlias, "D over A inside the scratchpad is BadAlias");
+		expect(st(S, G, 0, G, 65536) == St::BadAlias, "D over Bt in global memory is BadAlias");
+		expect(st(S + 0x0, G, G + 0x2000, S + 0x2000, 65536) == St::Ok, "same low bits in both spaces do not alias");
 	}
 
 	// 16-bit field limit on the kernel side.
@@ -504,6 +542,7 @@ std::string check_descriptor()
 		x.ldc = x.n + rng.below(3) - (rng.below(8) == 0);
 		x.ldd = x.n + rng.below(3) - (rng.below(8) == 0);
 		if(rng.below(4) == 0) { x.d = x.c; x.ldd = x.ldc; }
+		if(rng.below(8) == 0) x.c = 0; // M2.7: a null C
 		const MMADesc::Status unit = MMADesc::check(x, 0, 64, 64, 64);
 		const Shape s{x.m, x.n, x.k, x.lda, x.ldb, x.ldc, x.ldd};
 		const Status ref = MMARef::validate(s, reinterpret_cast<const uint16_t*>(uintptr_t(x.a)), reinterpret_cast<const uint16_t*>(uintptr_t(x.bt)),

@@ -195,7 +195,7 @@ uint32_t inline tm_barrier()
 //four may mix. c may be nullptr for C = 0 (ldc then unused). Asynchronous: the call returns once the
 //instruction has issued and the returned status is still pending; pass it to mma_wait() before reading D.
 //A value that does not fit its 16-bit descriptor field returns FieldOverflow without issuing.
-//Simulator support for scratchpad operands and a null C arrives with M2.7d; natively both work now.
+//Scratchpad operands and a null C work on the simulator since M2.7d (the unit reaches the scratchpad through its own port).
 inline uint32_t mma(const uint16_t* a, const uint16_t* bt, const float* c, float* d,
 	uint32_t m, uint32_t n, uint32_t k, uint32_t lda, uint32_t ldb, uint32_t ldc, uint32_t ldd)
 {
