@@ -295,7 +295,8 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	auto upload_nss_to_dram = [&](bool double_output)
 	{
 		const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
-		const uint32_t ws_slots = num_tms * num_tps * num_threads;
+		const bool nss_scratch = sim_config.get_int("nss-scratch") != 0;
+		const uint32_t ws_slots = nss_scratch ? 0u : (num_tms * num_tps * num_threads);
 		auto upload_bytes = [&](const void* src, size_t bytes, size_t align) -> void* {
 			return write_array(drams, xbar, align, reinterpret_cast<const uint8_t*>(src), bytes, heap_address);
 		};
@@ -1083,7 +1084,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(kernel_args.den_workspace) //M2.6c: TPs write each window's FP16 keys here and the matrix unit reads them
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.den_workspace,
 			(uint64_t)kernel_args.den_workspace + denoiser_window_count(kernel_args) * kernel_args.den_workspace_stride);
-	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace)
+	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
 			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);
 	if(run_parallel_nss)

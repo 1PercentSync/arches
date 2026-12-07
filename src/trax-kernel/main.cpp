@@ -620,8 +620,13 @@ inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 		}
 		if(!worker.is_pt && round > 0)
 		{
+			const uint32_t tm_rank = tm_index(id) - layout.pt_units;
+			const uint32_t num_nss_tms = layout.num_tms - layout.pt_units;
+			const uint32_t tm_lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
+			const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
 			mark_parallel_issue<ParallelIssueRole::Denoiser>();
-			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); });
+			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); },
+				tm_rank, num_nss_tms, tm_lane, tm_workers);
 			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
 		barrier();
@@ -767,15 +772,16 @@ int main(int argc, char* argv[])
 				return owned.back().data();
 			};
 			TRaXKernelArgs args{};
-			NssV1Host::build_args(args.nss, assets, thread_count + 4u, false, upload, alloc_zero);
-			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u) on %u threads...\n",
+			const bool use_scratch = sim_config.get_int("nss-scratch") != 0;
+			NssV1Host::build_args(args.nss, assets, use_scratch ? 1u : (thread_count + 4u), false, upload, alloc_zero);
+			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u, mode=%s) on %u threads...\n",
 				args.nss.in_w, args.nss.in_h, args.nss.out_w, args.nss.out_h,
-				args.nss.pad_w, args.nss.pad_h, thread_count);
+				args.nss.pad_w, args.nss.pad_h, use_scratch ? "scratchpad" : "mem2mem", thread_count);
 			auto t0 = std::chrono::high_resolution_clock::now();
 			std::vector<std::thread> threads;
 			for(uint i = 1; i < thread_count; ++i)
-				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u); });
-			NssV1::nss_run_frame_serial(args, 0u);
+				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u, use_scratch); });
+			NssV1::nss_run_frame_serial(args, 0u, use_scratch);
 			for(auto& th : threads) th.join();
 			auto t1 = std::chrono::high_resolution_clock::now();
 			printf("Native NSS runtime: %ld ms\n",
