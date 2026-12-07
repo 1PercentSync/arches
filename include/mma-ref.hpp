@@ -18,6 +18,7 @@
 // FP16 -> FP32 conversion and the FP16 x FP16 product are exact in FP32, so the only rounding is
 // the FP32 add (round to nearest even). IEEE special values, no flush to zero. D may be exactly C
 // (same base and ldc == ldd); any other overlap is rejected. Only the M x N elements of D are written.
+// C may be null (M2.7): then acc starts at +0 and ldc is not used.
 //
 // This file must not share computation code with the simulator's matrix unit: the point is to have
 // a second, independent implementation to compare against.
@@ -125,13 +126,14 @@ inline bool overlap(Range x, Range y)
 inline Status validate(const Shape& s, const uint16_t* a, const uint16_t* bt, const float* c, const float* d)
 {
 	if(!s.m || !s.n || !s.k) return Status::BadShape;
-	if(s.lda < s.k || s.ldb < s.k || s.ldc < s.n || s.ldd < s.n) return Status::BadStride;
+	if(s.lda < s.k || s.ldb < s.k || (c && s.ldc < s.n) || s.ldd < s.n) return Status::BadStride;
 
 	const Detail::Range ra = Detail::range(a, s.m, s.k, s.lda, sizeof(uint16_t));
 	const Detail::Range rb = Detail::range(bt, s.n, s.k, s.ldb, sizeof(uint16_t));
-	const Detail::Range rc = Detail::range(c, s.m, s.n, s.ldc, sizeof(float));
 	const Detail::Range rd = Detail::range(d, s.m, s.n, s.ldd, sizeof(float));
 	if(Detail::overlap(rd, ra) || Detail::overlap(rd, rb)) return Status::BadAlias;
+	if(!c) return Status::Ok; //null C: no C operand, nothing to overlap
+	const Detail::Range rc = Detail::range(c, s.m, s.n, s.ldc, sizeof(float));
 	const bool in_place = c == d && s.ldc == s.ldd;
 	if(!in_place && Detail::overlap(rd, rc)) return Status::BadAlias;
 	return Status::Ok;
@@ -146,7 +148,7 @@ inline Status mma(const Shape& s, const uint16_t* a, const uint16_t* bt, const f
 		for(uint32_t j = 0; j < s.n; ++j)
 		{
 			// Read C before writing D: when D == C this element is consumed before it is replaced.
-			float acc = c[size_t(i) * s.ldc + j];
+			float acc = c ? c[size_t(i) * s.ldc + j] : 0.0f;
 			for(uint32_t k = 0; k < s.k; ++k)
 			{
 				const float product = fp16_to_fp32(a[size_t(i) * s.lda + k]) * fp16_to_fp32(bt[size_t(j) * s.ldb + k]);

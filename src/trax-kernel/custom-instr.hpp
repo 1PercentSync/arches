@@ -1,6 +1,7 @@
 #pragma once
 #include "stdafx.hpp"
 #include "mma-desc.hpp"
+#include "scratchpad.hpp"
 #ifndef __riscv
 #include "mma-ref.hpp" //native runs compute mma() with the host reference
 #endif
@@ -8,6 +9,9 @@
 #ifndef __riscv
 #include <mutex>
 #include <condition_variable>
+#include <cstring>
+#include <map>
+#include <new>
 static std::atomic_uint _next_thread;
 #endif
 
@@ -116,11 +120,82 @@ uint32_t inline barrier_group()
 #endif
 }
 
+//M2.7 TM scratchpad (docs/m2-scratchpad.md, include/scratchpad.hpp): this TM's scratchpad, Scratchpad::BYTES
+//(64 KB) shared by every thread of the TM and private to it. Plain loads and stores, naturally aligned and
+//inside the window; zero at the start, kept across barriers and frames. Use only scratch_base() + offset.
+//On the simulator it is the fixed window Scratchpad::BASE, the same address in every TM; natively each native
+//TM (tm_index of thrdid()) gets its own zeroed, 128-byte aligned host buffer on first use.
+inline uint8_t* scratch_base()
+{
+#ifdef __riscv
+	return reinterpret_cast<uint8_t*>(uintptr_t(Scratchpad::BASE));
+#else
+	static thread_local uint8_t* mine = nullptr;
+	if(!mine)
+	{
+		static std::mutex buffers_mutex;
+		static std::map<uint32_t, uint8_t*> buffers; //never freed: they live as long as the native run
+		const uint32_t tm = tm_index(thrdid());
+		std::lock_guard<std::mutex> lock(buffers_mutex);
+		uint8_t*& buffer = buffers[tm];
+		if(!buffer)
+		{
+			buffer = static_cast<uint8_t*>(::operator new(Scratchpad::BYTES, std::align_val_t(Scratchpad::ALIGN)));
+			std::memset(buffer, 0, Scratchpad::BYTES);
+		}
+		mine = buffer;
+	}
+	return mine;
+#endif
+}
+
+#ifndef __riscv
+static std::condition_variable _native_tm_barrier_cv;
+#endif
+
+//TM barrier (M2.7): returns once every thread of this TM has called it; other TMs are not involved, fchthrd()
+//is not reset and global stores are not waited for. Scratchpad stores and mma results that a thread made
+//visible to itself before the call (its mma_wait done) are visible to every thread of the TM after it;
+//barrier() and barrier_group() order the scratchpad the same way. Every thread of the TM must call it the
+//same number of times (as with barrier()), so it does not fit the thread split, where PT threads share the
+//TM. Returns the number of tm_barriers this TM has completed. Natively the TM is the group of native threads
+//with the same tm_index (thrdid() puts 64 native threads in each).
+uint32_t inline tm_barrier()
+{
+#ifdef __riscv
+	uint32_t value = 0;
+	asm volatile(".insn u 0x0b, %0, 48\n\t" : "=r" (value) : : "memory"); //custom-0, funct3 0, sub-table slot 6
+	return value;
+#else
+	struct TmBarrier { uint32_t arrived = 0, generation = 0; };
+	static std::map<uint32_t, TmBarrier> tms;
+	const uint32_t tm = tm_index(thrdid());
+	const uint32_t first = 64 * tm;
+	const uint32_t participants = _native_barrier_threads - first < 64 ? _native_barrier_threads - first : 64;
+	std::unique_lock<std::mutex> lock(_native_barrier_mutex);
+	TmBarrier& t = tms[tm];
+	const uint32_t generation = t.generation;
+	if(++t.arrived == participants)
+	{
+		t.arrived = 0;
+		++t.generation;
+		_native_tm_barrier_cv.notify_all();
+	}
+	else
+	{
+		_native_tm_barrier_cv.wait(lock, [&] { return t.generation != generation; });
+	}
+	return t.generation;
+#endif
+}
+
 //Matrix multiply-accumulate D = A x B + C on the TM's matrix unit (M2). Formats: include/mma-desc.hpp;
-//numeric contract: include/mma-ref.hpp. A and Bt hold FP16 bit patterns, C and D are FP32, all in global
-//memory (not on the thread stack). Asynchronous: the call returns once the instruction has issued and the
-//returned status is still pending; pass it to mma_wait() before reading D.
+//numeric contract: include/mma-ref.hpp. A and Bt hold FP16 bit patterns, C and D are FP32. Each operand lies
+//wholly in this TM's scratchpad (scratch_base(), M2.7) or in global memory, never on the thread stack; the
+//four may mix. c may be nullptr for C = 0 (ldc then unused). Asynchronous: the call returns once the
+//instruction has issued and the returned status is still pending; pass it to mma_wait() before reading D.
 //A value that does not fit its 16-bit descriptor field returns FieldOverflow without issuing.
+//Simulator support for scratchpad operands and a null C arrives with M2.7d; natively both work now.
 inline uint32_t mma(const uint16_t* a, const uint16_t* bt, const float* c, float* d,
 	uint32_t m, uint32_t n, uint32_t k, uint32_t lda, uint32_t ldb, uint32_t ldc, uint32_t ldd)
 {

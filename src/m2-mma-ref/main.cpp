@@ -245,6 +245,40 @@ std::string check_hand_examples()
 	return "\"passed\": " + std::to_string(passed) + ", \"total\": 5";
 }
 
+std::string check_null_c()
+{
+	// M2.7: a null C means C = +0, and ldc is not checked. Same data as example 1 without the +1.
+	int passed = 0, total = 0;
+	auto expect = [&](bool ok, const std::string& what) { check(ok, what); passed += ok; ++total; };
+	Case t = make_case(2, 2, 3, 1, 1, 1, 1);
+	const float a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+	const float b[2][3] = {{7, 9, 11}, {8, 10, 12}};
+	for(uint32_t i = 0; i < 2; ++i)
+		for(uint32_t q = 0; q < 3; ++q)
+		{
+			t.a[i * t.s.lda + q] = h16(a[i][q]);
+			t.bt[i * t.s.ldb + q] = h16(b[i][q]);
+		}
+	Shape s = t.s;
+	s.ldc = 0;
+	expect(MMARef::mma(s, t.a.data(), t.bt.data(), nullptr, t.d.data()) == Status::Ok, "null C with ldc 0 is accepted");
+	const float want[2][2] = {{58, 64}, {139, 154}};
+	bool ok = padding_intact(t);
+	for(uint32_t i = 0; i < 2; ++i)
+		for(uint32_t j = 0; j < 2; ++j) ok = ok && t.d[i * t.s.ldd + j] == want[i][j];
+	expect(ok, "null C: D = [[58,64],[139,154]] and padding untouched");
+	// +0 start: (-0) x 1 summed onto a null C gives +0, as an explicit C of +0 does.
+	Case z = make_case(1, 1, 1, 0, 0, 0, 0);
+	z.a[0] = 0x8000;
+	z.bt[0] = h16(1.0f);
+	MMARef::mma(z.s, z.a.data(), z.bt.data(), nullptr, z.d.data());
+	expect(MMARef::float_bits(z.d[0]) == 0x00000000u, "null C starts at +0: -0 x 1 gives +0");
+	// D overlapping A is still rejected.
+	expect(MMARef::validate(s, t.a.data(), t.bt.data(), nullptr, reinterpret_cast<float*>(t.a.data())) == Status::BadAlias,
+		"null C: D over A is still BadAlias");
+	return "\"passed\": " + std::to_string(passed) + ", \"total\": " + std::to_string(total);
+}
+
 std::string check_validation()
 {
 	int passed = 0, total = 0;
@@ -555,6 +589,7 @@ int main(int argc, char** argv)
 	json << "  \"fp16_decode\": {" << check_decoders() << "},\n";
 	json << "  \"hand_examples\": {" << check_hand_examples() << "},\n";
 	json << "  \"validation\": {" << check_validation() << "},\n";
+	json << "  \"null_c\": {" << check_null_c() << "},\n";
 	json << "  \"random_small_int\": {" << check_random(Kind::SmallInt, 0x4d322e32ull, 200) << "},\n";
 	json << "  \"random_narrow\": {" << check_random(Kind::Narrow, 0x4e415252ull, 200) << "},\n";
 	json << "  \"random_wide\": {" << check_random(Kind::Wide, 0x57494445ull, 200) << "},\n";
