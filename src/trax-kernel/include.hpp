@@ -1,6 +1,5 @@
 #pragma once
 #include "stdafx.hpp"
-#include "rr-e-model.hpp"
 #include "parallel-layout.hpp"
 #include "fp16.hpp"
 #include "nss-v1.hpp"
@@ -59,7 +58,6 @@ struct TRaXKernelArgs
 	float* den_tokens;     //den_regions x [height][width][channels]
 	float* den_weights;    //one set per pass
 
-	RRE::Args rr; //Separate scalar RR workload. Keep the Phase 4 argument layout above intact.
 	uint32_t serial_frames; //Only used by the serial ELF; appended to preserve existing kernel field offsets.
 	uint32_t serial_pt_only; //Skip denoising but keep both barriers per frame.
 	ParallelLayout parallel_layout;

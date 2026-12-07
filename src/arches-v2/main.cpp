@@ -7,7 +7,6 @@
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
 #include "units/unit-mma.hpp"
-#include "rr-e-host.hpp"
 #include "nss-v1-host.hpp"
 #include "m1-metrics.hpp"
 #include "mma-desc.hpp"
@@ -270,22 +269,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	std::string cache_folder = datasets_folder + "cache/";
 
 	TRaXKernelArgs args{};
-    const auto workload=sim_config.get_string("workload");
-
-    if(workload=="rr-e-core") {
-        RREHost data(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
-        args.rr=data.args;
-        if(heap_address+data.storage_bytes+65536 >= (256ull<<20)) throw std::invalid_argument("RR buffers exceed simulator readback address window");
-        args.rr.weights=write_vector(drams,xbar,256,data.weights,heap_address);
-        args.rr.features=write_vector(drams,xbar,256,data.features,heap_address);
-        args.rr.arena=write_vector(drams,xbar,256,data.arena,heap_address);
-        args.rr.scratch=write_vector(drams,xbar,256,data.scratch,heap_address);
-        args.rr.surfaces=write_vector(drams,xbar,256,data.surfaces,heap_address);
-        args.rr.completed=write_vector(drams,xbar,256,data.completed,heap_address);
-        paddr_t address=TRAX_KERNEL_ARGS_ADDRESS;
-        write_array(drams,xbar,256,reinterpret_cast<const uint8_t*>(&args),sizeof(args),address);
-        return args;
-    }
+	const auto workload = sim_config.get_string("workload");
 
 	const bool run_nss = workload == "nss";
 	const bool run_serial_nss = workload == "serial-nss";
@@ -296,7 +280,8 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	auto upload_nss_to_dram = [&](bool double_output)
 	{
 		const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
-		const uint32_t ws_slots = num_tms * num_tps * num_threads;
+		const bool nss_scratch = sim_config.get_int("nss-scratch") != 0;
+		const uint32_t ws_slots = nss_scratch ? 0u : (num_tms * num_tps * num_threads);
 		auto upload_bytes = [&](const void* src, size_t bytes, size_t align) -> void* {
 			return write_array(drams, xbar, align, reinterpret_cast<const uint8_t*>(src), bytes, heap_address);
 		};
@@ -762,7 +747,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(thread_limit) max_threads_per_tp = std::min(max_threads_per_tp, static_cast<uint>(thread_limit));
 
 	const auto workload = sim_config.get_string("workload");
-	const bool run_rr = workload == "rr-e-core";
 	const bool run_nss = workload == "nss";
 	const bool run_serial_nss = workload == "serial-nss";
 	const bool run_parallel_nss = workload == "parallel-nss";
@@ -782,11 +766,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		else if(stack_size < required_stack)
 			throw std::invalid_argument("Parallel denoiser needs --stack-size of at least " + std::to_string(required_stack));
 	}
-    if(run_rr){
-        int tms=sim_config.get_int("rr-sim-tms"),tps=sim_config.get_int("rr-sim-tps");
-        if(tms<0||tms>int(num_tms)||tps<0||tps>int(num_tps)||(tps && tps%16))throw std::invalid_argument("RR debug topology requires tms within preset and tps a multiple of 16 within preset");
-        if(tms)num_tms=uint32_t(tms);if(tps)num_tps=uint32_t(tps);
-    }
 
 	ELF elf(sim_config.get_string("kernel-path"));
 
@@ -1033,7 +1012,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		mem_list.push_back(scratchpads.back());
 
 	#if TRAX_USE_RT_CORE
-		if(!run_rr && !run_nss && !run_parallel_test)
+		if(!run_nss && !run_parallel_test)
 		{
 			rtc_config.num_clients = num_tps;
 			rtc_config.node_base_addr = (paddr_t)kernel_args.nodes;
@@ -1055,7 +1034,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 		Units::UnitTP::Configuration tp_config;
 		tp_config.tm_index = tm_index;
-		tp_config.stack_size = run_rr ? 4096 : stack_size;
+		tp_config.stack_size = stack_size;
 		tp_config.cheat_memory = vec_mem.data();
 		tp_config.unique_mems = &mem_lists.back();
 		tp_config.unique_sfus = &sfu_lists.back();
@@ -1104,35 +1083,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	if(kernel_args.den_workspace) //M2.6c: TPs write each window's FP16 keys here and the matrix unit reads them
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.den_workspace,
 			(uint64_t)kernel_args.den_workspace + denoiser_window_count(kernel_args) * kernel_args.den_workspace_stride);
-	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace)
+	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
 			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);
 	if(run_parallel_nss)
 		simulator.track_parallel_issue = true;
 	if(sim_config.get_int("mma-ordered-framebuffer"))
 		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.framebuffer, (uint64_t)kernel_args.framebuffer + uint64_t(kernel_args.framebuffer_size) * sizeof(uint32_t));
-
-    uint32_t rr_boundaries=0; uint64_t rr_maintenance=0;
-    if(run_rr) {
-        const auto&a=kernel_args.rr;
-        uint64_t scalar_values=0;
-        for(uint32_t i=a.first_stage;i<a.first_stage+a.stages;++i)
-            scalar_values=std::max(scalar_values,uint64_t(RRE::workspace(a.stage[i].channels,a.stage[i].next_channels))*RRE::windows(a,i));
-        simulator.rr_scalar_uncached_ranges.emplace_back((uint64_t)a.scratch,(uint64_t)a.scratch+4*scalar_values);
-        simulator.barrier_observer=[&](uint32_t generation)->cycles_t {
-            if(generation>(kernel_args.rr.numeric_probe?1u:2*kernel_args.rr.stages+(kernel_args.rr.reset_output && kernel_args.rr.first_stage+kernel_args.rr.stages==11 && !kernel_args.rr.window_limit)))throw std::runtime_error("unexpected RR stage boundary");
-            ++rr_boundaries;const auto&r=kernel_args.rr;uint64_t cost=0;
-            auto invalidate=[&](paddr_t begin,uint64_t bytes){
-                for(auto*cache:l1ds)cache->invalidate_range(begin,bytes);
-                for(paddr_t addr=begin;addr<begin+bytes;){uint64_t n=std::min<uint64_t>(begin+bytes-addr,partition_stride-addr%partition_stride);
-                    l2s[xbar.get_partition(addr)]->invalidate_range(xbar.strip_partition_bits(addr),n);addr+=n;}
-                cost+=(bytes+(begin%CACHE_SECTOR_SIZE)+CACHE_SECTOR_SIZE-1)/CACHE_SECTOR_SIZE;
-            };
-            invalidate((paddr_t)r.arena,70ull*r.padded_width*r.padded_height);
-            invalidate((paddr_t)r.surfaces,58ull*r.surface_stride);
-            rr_maintenance+=cost;return cost;
-        };
-    }
 
 	struct CacheCounts
 	{
@@ -1606,24 +1563,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
         }
     }
 
-    bool rr_ok = true;
-    if(run_rr) {
-        RREHost reference(sim_config,num_tms*num_tps*num_threads,num_tps,num_threads);
-        auto actual=kernel_args.rr;
-        actual.arena=reinterpret_cast<uint8_t*>(vec_mem.data()+(uintptr_t)actual.arena);
-        actual.surfaces=reinterpret_cast<uint16_t*>(vec_mem.data()+(uintptr_t)actual.surfaces);
-        actual.completed=reinterpret_cast<uint32_t*>(vec_mem.data()+(uintptr_t)actual.completed);
-        reference.run();
-        bool exact=std::equal(reference.arena.begin(),reference.arena.end(),actual.arena);
-        if(!exact){unsigned shown=0;for(size_t i=0;i<reference.arena.size() && shown<8;++i)if(reference.arena[i]!=actual.arena[i]){std::cout<<"RR mismatch byte "<<i<<" expected="<<unsigned(reference.arena[i])<<" actual="<<unsigned(actual.arena[i])<<"\n";++shown;}}
-        rr_ok=exact && reference.validate(actual) && rr_boundaries==(actual.numeric_probe?1u:2*actual.stages+(actual.reset_output && actual.first_stage+actual.stages==11 && !actual.window_limit));
-        reference.report(std::cout,actual,frame_cycles,exact?"native-match":"native-mismatch");
-        std::cout<<"RR native token reference: "<<(exact?"PASS":"FAIL")<<"; boundaries="<<rr_boundaries<<"; maintenance="<<rr_maintenance<<"\n";
-        if(!sim_config.get_string("rr-output").empty()){
-            std::ofstream out(sim_config.get_string("rr-output"));if(!out)throw std::runtime_error("cannot write RR report");reference.report(out,actual,frame_cycles,exact?"native-match":"native-mismatch");
-        }
-    }
-
 	float total_energy = total_power * frame_time;
 
 	print_header("Performance Summary");
@@ -1631,13 +1570,13 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Clock rate: %.0f MHz\n", core_clock / 1'000'000.0);
 	printf("Frame time: %.3g ms\n", frame_time * 1000.0);
 	if(!rtcs.empty()) printf("MRays/s: %.0f\n", rtc_log.rays / frame_time / 1'000'000.0);
-	else if(!run_rr && !run_parallel_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
+	else if(!run_parallel_test) printf("MRays/s: %.0f\n", kernel_args.framebuffer_size / frame_time / 1'000'000.0);
 
 	print_header("Power Summary");
 	printf("Energy: %.2f mJ\n", total_power * frame_time * 1000.0);
 	printf("Power: %.2f W\n", total_power);
 	if(!rtcs.empty()) printf("MRays/J: %.2f\n", rtc_log.rays / total_energy / 1'000'000.0);
-	else if(!run_rr && !run_parallel_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
+	else if(!run_parallel_test) printf("MRays/J: %.2f\n", kernel_args.framebuffer_size / total_energy / 1'000'000.0);
 
 	print_header("Simulation Summary");
 	printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
@@ -1652,7 +1591,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		printf("Overlap issue cycles: %lld\n", (long long)simulator.parallel_issue_cycles.overlap);
 	}
 
-	if(!run_rr && !run_nss)
+	if(!run_nss)
 	{
 		stbi_flip_vertically_on_write(true);
         const auto* last_pt = (run_parallel || run_parallel_nss)
@@ -1705,7 +1644,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& scratchpad : scratchpads) delete scratchpad;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
-	if(!rr_ok) throw std::runtime_error("workload validation failed");
 }}}
 
 int main(int argc, char* argv[])

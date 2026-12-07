@@ -276,19 +276,9 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 		return false;
 	}
 
-    // Conservative scalar-workspace ordering. This is a functional backend,
-    // not the future matrix/scratch performance model. All stores drain before
-    // an uncached workspace load can observe a preceding result.
-    if(thread.instr_info.instr_type==ISA::RISCV::InstrType::LOAD && simulator->stores_in_flight.load()!=0 && !simulator->rr_scalar_uncached_ranges.empty()) {
-        ISA::RISCV::ExecutionItem item={thread.pc,&thread.int_regs,&thread.float_regs,_tm_index,_tp_index,thread_id};
-        auto req=thread.instr_info.generate_request(item,thread.instr);
-        if(Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr)){
-            phase=DecodePhase::DATA_HAZARD;stalling_instr_type=ISA::RISCV::InstrType::LOAD;return false;
-        }
-    }
 	//M2.6b store fence: the matrix unit must see this thread's earlier stores into mma_ordered_ranges, so an mma
-	//waits until DRAM has acknowledged all of them. The thread stays in the arbiter and retries, like the
-	//workspace-load stall above; the stall is charged to STORE, not to CUSTOM8 (that counts status waits).
+	//waits until DRAM has acknowledged all of them. The thread stays in the arbiter and retries; the stall is
+	//charged to STORE, not to CUSTOM8 (that counts status waits).
 	if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 && thread.stores_awaiting_ack != 0)
 	{
 		phase = DecodePhase::DATA_HAZARD;
@@ -503,8 +493,6 @@ void UnitTP::clock_fall()
 					log.mma_ordered_stores++;
 				}
 			}
-            if(req.type==MemoryRequest::Type::LOAD && Simulator::contains(simulator->rr_scalar_uncached_ranges,req.vaddr))
-                req.flags.omit_cache=0b1111;
 			_set_dependancies(thread_id);
 			if(req.type == MemoryRequest::Type::BARRIER)
 				thread.barrier_waiting = true;

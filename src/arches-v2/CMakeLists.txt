@@ -77,5 +77,5 @@ arches_copy_runtime_dlls(arches)
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${ARCHES_SOURCES} ${ARCHES_HEADERS} ${ARCHES_RAMULATOR_CONFIG_FILES})
 
-# Keep the scalar RR reference rounding explicit.
+# Keep floating-point rounding explicit (required by the MMA reference contract).
 target_compile_options(arches PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off>)

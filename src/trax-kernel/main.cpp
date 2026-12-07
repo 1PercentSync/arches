@@ -5,13 +5,9 @@
 #include "custom-instr.hpp"
 #include "denoiser.hpp"
 #include "nss.hpp"
-#ifdef TRAX_ENABLE_RR_E
-#include "rr-e.hpp"
-#endif
 
 #ifndef __riscv
 #include "sim-config.hpp"
-#include "rr-e-host.hpp"
 #include "nss-v1-host.hpp"
 #endif
 
@@ -657,8 +653,13 @@ inline static void parallel_nss_kernel(const TRaXKernelArgs& args)
 		}
 		if(!worker.is_pt && round > 0)
 		{
+			const uint32_t tm_rank = tm_index(id) - layout.pt_units;
+			const uint32_t num_nss_tms = layout.num_tms - layout.pt_units;
+			const uint32_t tm_lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
+			const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
 			mark_parallel_issue<ParallelIssueRole::Denoiser>();
-			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); });
+			NssV1::nss_run_frame_strided(args, round - 1u, work.first, work.stride, []() { barrier_group(); },
+				tm_rank, num_nss_tms, tm_lane, tm_workers);
 			mark_parallel_issue<ParallelIssueRole::Inactive>();
 		}
 		barrier();
@@ -730,8 +731,6 @@ int main()
 	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_SCRATCH
 	scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif defined(TRAX_ENABLE_RR_E)
-	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL_NSS
 	parallel_nss_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_SERIAL_NSS
@@ -806,15 +805,16 @@ int main(int argc, char* argv[])
 				return owned.back().data();
 			};
 			TRaXKernelArgs args{};
-			NssV1Host::build_args(args.nss, assets, thread_count + 4u, false, upload, alloc_zero);
-			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u) on %u threads...\n",
+			const bool use_scratch = sim_config.get_int("nss-scratch") != 0;
+			NssV1Host::build_args(args.nss, assets, use_scratch ? 1u : (thread_count + 4u), false, upload, alloc_zero);
+			printf("Running native NSS v1 Low (%ux%u -> %ux%u, NN %ux%u, mode=%s) on %u threads...\n",
 				args.nss.in_w, args.nss.in_h, args.nss.out_w, args.nss.out_h,
-				args.nss.pad_w, args.nss.pad_h, thread_count);
+				args.nss.pad_w, args.nss.pad_h, use_scratch ? "scratchpad" : "mem2mem", thread_count);
 			auto t0 = std::chrono::high_resolution_clock::now();
 			std::vector<std::thread> threads;
 			for(uint i = 1; i < thread_count; ++i)
-				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u); });
-			NssV1::nss_run_frame_serial(args, 0u);
+				threads.emplace_back([&]() { NssV1::nss_run_frame_serial(args, 0u, use_scratch); });
+			NssV1::nss_run_frame_serial(args, 0u, use_scratch);
 			for(auto& th : threads) th.join();
 			auto t1 = std::chrono::high_resolution_clock::now();
 			printf("Native NSS runtime: %ld ms\n",
@@ -843,20 +843,6 @@ int main(int argc, char* argv[])
 		}
 		catch(const std::exception& e) { fprintf(stderr, "NSS error: %s\n", e.what()); return 1; }
 	}
-
-    if(workload=="rr-e-core") {
-        try {
-            Arches::RREHost data(sim_config);
-            if(!sim_config.get_string("rr-dump-dir").empty())data.dump(sim_config.get_string("rr-dump-dir")+"/before");
-            data.run(sim_config.get_string("rr-dump-dir").empty()?std::string():sim_config.get_string("rr-dump-dir")+"/stages"); data.report(std::cout,data.args);
-            if(!sim_config.get_string("rr-output").empty()) {
-                std::ofstream out(sim_config.get_string("rr-output"));
-                if(!out) throw std::runtime_error("cannot open RR report"); data.report(out,data.args);
-            }
-            data.dump(sim_config.get_string("rr-dump-dir"));
-            return data.validate(data.args)?0:1;
-        } catch(const std::exception&e) {fprintf(stderr,"RR error: %s\n",e.what());return 1;}
-    }
 
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string dataset_dir = sim_config.get_string("dataset-dir");

@@ -100,13 +100,6 @@ public:
 		set_param("max-threads", 0); //0: the hardware preset's limit on threads per TP
 
 		set_param("workload", "pt");
-		set_param("rr-width", 64); set_param("rr-height", 64); set_param("rr-seed", 1);
-		set_param("rr-first-stage", 0); set_param("rr-stage-count", 11);
-		set_param("rr-window-limit", 0); set_param("rr-frame-index", 0); set_param("rr-reset-output", 1); set_param("rr-numeric-probe", 0);
-		set_param("rr-sim-tms", 0); set_param("rr-sim-tps", 0);
-		set_param("rr-weights", std::string()); set_param("rr-features", std::string()); set_param("rr-features-layout", std::string("pixel"));
-		set_param("rr-arena-input", std::string()); set_param("rr-surfaces-input", std::string());
-		set_param("rr-dump-dir", std::string()); set_param("rr-output", std::string());
 		//Synthetic denoiser
 		set_param("den-width", 32);
 		set_param("den-height", 32);
@@ -126,6 +119,7 @@ public:
 		set_param("nss-assets-dir", std::string());
 		set_param("nss-output", std::string("nss-out.png"));
 		set_param("nss-dump-dir", std::string());
+		set_param("nss-scratch", 0); //1: use M2.7 TM scratchpad cooperative conv kernel
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -155,10 +149,10 @@ public:
         }
 		const auto workload = get_string("workload");
 		const bool is_nss = (workload == "nss" || workload == "serial-nss" || workload == "parallel-nss");
-		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test" &&
+		if(workload != "pt" && workload != "parallel-role-test" &&
 		   workload != "parallel-work-test" && workload != "parallel" && !is_nss)
 		{
-			printf("Error: workload must be pt, rr-e-core, parallel-role-test, parallel-work-test, parallel, nss, serial-nss, or parallel-nss\n");
+			printf("Error: workload must be pt, parallel-role-test, parallel-work-test, parallel, nss, serial-nss, or parallel-nss\n");
 			exit(1);
 		}
 		if(is_nss && get_string("nss-assets-dir").empty())

@@ -45,7 +45,6 @@ public:
     uint32_t boundary_active{0};
     cycles_t boundary_ready_cycle{0};
     void service_barrier_observer();
-    std::vector<std::pair<uint64_t,uint64_t>> rr_scalar_uncached_ranges;
     //Memory a TP writes and the matrix unit then reads (M2.6b). TP stores here are acknowledged and drop stale
     //cache copies on their way to DRAM; a thread's mma waits for its own acknowledgements (UnitTP).
     std::vector<std::pair<uint64_t,uint64_t>> mma_ordered_ranges;
