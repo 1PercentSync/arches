@@ -913,7 +913,7 @@ inline void nss_run_frame_serial(const TRaXKernelArgs& args, uint32_t out_slot)
 	const auto& layout = args.parallel_layout;
 	const uint32_t id = thrdid();
 	const uint32_t tm = tm_index(id);
-	const uint32_t lane = tp_index(id) * layout.tps_per_tm + thread_index(id);
+	const uint32_t lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
 	const uint32_t tm_workers = layout.tps_per_tm * layout.threads_per_tp;
 	const uint32_t first = lane * layout.num_tms + tm;
 	const uint32_t stride = layout.worker_count();
