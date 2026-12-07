@@ -33,7 +33,7 @@ arches 在本机从源码构建，用课堂数据集渲染出一帧，统计落�
 - PT 侧与超分分辨率严格对应：PT 渲染 `960×540`（多弹射 Sponza），NSS 2× 放大至 `1920×1080`（神经网络半分辨率 `480×272`，14 层 3×3 卷积全部跑在 `UnitMMA` 上）。
 - 不改 PT kernel 额外输出 aux texture；NSS 侧直接载入 Arm 官方推理示例的单帧输入资源做多帧回放，设备端完整执行 `PreProcess + AutoEncoderV1 + PostProcess`（仅离线预计算 32 KB `disocclusion_mask_lq` 绕开原子写）。
 - 对照范围精简为贴近现实 GPU Async Compute 的两组：**串行（`serial-nss`）** vs **并行 ping-pong（`parallel-nss`，ByTM 50/50 + 分组 barrier）**，不做分区比例扫参。
-- 后续待 M2.7 可选 TM scratchpad + `tm_barrier()` 落地后，再补一版 scratch 协作卷积内核并对比 mem-to-mem vs scratchpad 两条操作数通路。
+- 后续待 M2.7 TM scratchpad + `tm_barrier()` 落地后，直接将 NSS 卷积内核切换为 scratchpad 协作版重跑正式全尺寸对照（现有 mem-to-mem 数据保留作基线参考）。
 
 ## M4 · 探索
 

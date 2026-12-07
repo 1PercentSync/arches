@@ -52,9 +52,11 @@ M2.6e 数据出处：用 `scripts/m2/m2-6e-phase7-mma.py` 重跑 M1 Phase 7 矩�
 
 ## 需要确认的事项（已拍板，2026-12-07）
 
-- [x] **路线选方案 B（scratch 做成可选通路，默认关闭 / 保留 mem-to-mem）**：当前正在跑的 mem-to-mem 全尺寸 1080p（`960×540 -> 1920×1080`）串/并行作为保底与对照基线继续跑完；同时支持 M4 对比两条操作数通路。
-- [x] **会写 scratch 版 NSS 卷积内核**：`PreProcess`、`PostProcess`、14 层拓扑和 Host 加载器无需改动，只需重写 `nss_conv_layer_tile`（约 100 行，TM 内多线程协作复用 64 KB scratchpad：4 组并行 tile × 12 KB = 48 KB 喂满 4 个 MMA engine，余下空间可缓存权重）。需要 Andy 的 M2.7 提供：
-  1. 每 TM 的 64 KB scratchpad 地址窗口（TP 可读写，`UnitMMA` 的 `A/C/D` 可指向它）；
+- [x] **不用做"可选开关"，直接推进 scratchpad 目标形态（方案 C）**：
+  - 现有 mem-to-mem 版本已留在 git 历史里，且已编好二进制正在跑全尺寸 `960×540 -> 1920×1080` 串/并行保底基线，不值得为了向后兼容给 `UnitMMA` 增加双通路开关与维护复杂度。
+  - Andy 可以直接按最干净的设计推进 M2.7 scratchpad。
+- [x] **NSS 侧会直接重写成 scratchpad 协作卷积内核**：`PreProcess`、`PostProcess`、14 层拓扑和 Host 加载器都不用动，只改 `nss_conv_layer_tile` 一个函数（约 100 行，~15 分钟，TM 内多线程协作共用 64 KB scratchpad：4 组并行 tile × 12 KB = 48 KB 喂满 4 个 MMA engine，余下空间可缓存权重）。需要 Andy 的 M2.7 提供：
+  1. 每 TM 的 64 KB scratchpad 地址窗口（TP 可读写，`UnitMMA` 支持从 scratchpad 读/写 `A/C/D`，`Bt` 权重继续走全局或一并走 scratchpad 由 Andy 按最简方式定接口）；
   2. TM 内局部同步指令 `tm_barrier()`（仅同步本 TM 内线程，不碰全局原子寄存器）。
-- [x] **合并顺序**：`nss` 分支（已通过全尺寸 `960×540 -> 1920×1080` 模拟校验、45,587/45,587 MMA ok、`128×64` 串/并行 SHA-256 一致以及全部 M2 MMA 单元测试）**现在立即合入 `Milestone_2`**，供 Andy 直接在统一基线上推进 M2.7，避免 `unit-mma.hpp` / `unit-tp.cpp` / `main.cpp` 与 `MemoryRequest::Flags` 产生冲突。
-- [x] **`docs/milestones.md` 的 M3**：由 `nss` 侧同步更新为 Arm NSS v1 真实权重与串/并行对照（保留原 DLSS RR 方案说明作历史背景）。
+- [x] **合并顺序**：`nss` 分支（已通过全尺寸 `960×540 -> 1920×1080` 模拟校验、45,587/45,587 MMA ok、`128×64` 串/并行 SHA-256 一致以及全部 M2 MMA 单元测试）**已合入 `origin/Milestone_2`**，Andy 可直接在最新 `Milestone_2` 上开工 M2.7，无合并冲突。
+- [x] **`docs/milestones.md` 的 M3**：已同步更新为 Arm NSS v1。
