@@ -1,7 +1,7 @@
 // M2 cycle-level checks of the matrix unit (src/arches-v2/units/unit-mma.hpp), driven the way a TP drives it:
 // requests written on clock fall, returns read on clock rise. A small fake memory stands in for the L1: it
-// answers each sector load after a fixed latency and applies stores at once, decrementing stores_in_flight
-// as DRAM does.
+// answers each sector load after a fixed latency, applies stores at once (decrementing stores_in_flight as
+// DRAM does) and, for stores with write_ack, sends a zero-size STORE acknowledgement after the same latency.
 //
 //   m2-mma-unit-test
 //
@@ -33,7 +33,7 @@ class FakeMemory : public Units::UnitMemoryBase
 public:
 	std::vector<uint8_t> bytes;
 	uint latency;
-	uint64_t loads{0}, stores{0}, store_bytes{0};
+	uint64_t loads{0}, stores{0}, store_bytes{0}, acks{0};
 
 private:
 	std::deque<std::pair<uint64_t, MemoryReturn>> _pending;
@@ -61,6 +61,13 @@ public:
 			simulator->stores_in_flight--;
 			++stores;
 			store_bytes += r.size;
+			if(r.flags.write_ack)
+			{
+				MemoryReturn ack(r);
+				ack.size = 0;
+				_pending.push_back({_cycle + latency, ack});
+				++acks;
+			}
 		}
 	}
 	bool return_port_read_valid(uint) override { return !_pending.empty() && _pending.front().first <= _cycle; }
@@ -94,7 +101,7 @@ struct Rig
 	FakeMemory mem;
 	UnitMMA unit;
 
-	static UnitMMA::Configuration config(uint clients, uint latency, uint macs, FakeMemory* mem)
+	static UnitMMA::Configuration config(uint clients, uint latency, uint macs, FakeMemory* mem, bool write_ack)
 	{
 		UnitMMA::Configuration c;
 		c.num_clients = clients;
@@ -103,11 +110,12 @@ struct Rig
 		c.max_m = c.max_n = c.max_k = 64;
 		c.cache = mem;
 		c.cache_port = 0;
+		c.write_ack = write_ack;
 		return c;
 	}
 
-	Rig(uint clients, uint latency, uint macs, uint mem_latency = 5, size_t mem_bytes = 1 << 20)
-		: mem(mem_bytes, mem_latency), unit(config(clients, latency, macs, &mem))
+	Rig(uint clients, uint latency, uint macs, uint mem_latency = 5, size_t mem_bytes = 1 << 20, bool write_ack = true)
+		: mem(mem_bytes, mem_latency), unit(config(clients, latency, macs, &mem, write_ack))
 	{
 		mem.simulator = &sim;
 		unit.simulator = &sim;
@@ -312,8 +320,10 @@ int main()
 			ok = ok && rig.mem.loads == 64 && rig.mem.stores == 32 && rig.unit.log.store_cycles == 32;
 			// loads leave on 64 consecutive cycles; the last one is back memory-latency cycles after it left
 			ok = ok && rig.unit.log.fetch_cycles == 63 + 20;
+			// the acknowledgement of the last store is back memory-latency cycles after it left
+			ok = ok && rig.mem.acks == 32 && rig.unit.log.ack_cycles == 20;
 		}
-		check(ok, "16x16x16: compute cycles = ceil(4096/macs) + 10 for macs 1/7/64/4096 (" + seen + " ), 64 loads, 32 stores in 32 cycles, fetch = 63 + memory latency");
+		check(ok, "16x16x16: compute cycles = ceil(4096/macs) + 10 for macs 1/7/64/4096 (" + seen + " ), 64 loads, 32 stores in 32 cycles, fetch = 63 + memory latency, 32 acks, ack wait = memory latency");
 	}
 
 	// 6. One engine: two valid requests from two TPs run one after the other.
@@ -327,6 +337,27 @@ int main()
 		const auto r = rig.run(q);
 		const uint64_t one = rig.unit.log.fetch_cycles / 2 + rig.unit.log.compute_cycles / 2 + rig.unit.log.store_cycles / 2;
 		check(r.size() == 2 && r[1].cycle - r[0].cycle >= one, "single engine: the second instruction finishes at least one instruction time after the first");
+	}
+
+	// 7. Completion semantics: with write_ack the answer waits for the last acknowledgement; without it the
+	//    stores carry no flag, nothing is acknowledged, and the answer comes exactly the ack wait earlier.
+	{
+		MMADesc::Fields f{0x1000, 0x4000, 0x8000, 0xc000, 8, 8, 8, 8, 8, 8, 8};
+		uint64_t answer[2] = {};
+		uint64_t acks[2] = {}, ack_cycles[2] = {};
+		for(int with = 0; with < 2; ++with)
+		{
+			Rig rig(1, 4, 16, 30, 1 << 20, with == 1);
+			std::vector<std::deque<MemoryRequest>> q(1);
+			q[0].push_back(make_request(f, 0, 1, 0));
+			const auto r = rig.run(q);
+			answer[with] = r.empty() ? 0 : r[0].cycle;
+			acks[with] = rig.mem.acks;
+			ack_cycles[with] = rig.unit.log.ack_cycles;
+		}
+		check(acks[0] == 0 && ack_cycles[0] == 0 && acks[1] == 8, "write_ack off: no acknowledgements; on: one per D store (8)");
+		check(answer[1] == answer[0] + 30 && ack_cycles[1] == 30,
+			"the answer with write_ack comes the memory latency (30) later: " + std::to_string(answer[0]) + " -> " + std::to_string(answer[1]));
 	}
 
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");

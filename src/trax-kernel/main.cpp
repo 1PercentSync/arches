@@ -321,6 +321,9 @@ constexpr uint32_t MMA_DATA_FIRST = 256, MMA_DATA_REGION = 8192;         //bytes
 constexpr uint32_t MMA_DATA_BT = 2560, MMA_DATA_C = 5120, MMA_DATA_D = 6656; //offsets inside an item's region
 constexpr uint32_t MMA_DATA_SENTINEL = 0x7fc0dead;
 
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER
 inline static uint32_t mma_data_hash(uint32_t x)
 {
 	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -330,6 +333,9 @@ inline static uint32_t mma_data_hash(uint32_t x)
 //FP16 with exponent field 13..16 (magnitudes in [0.25, 4)), so rounding order matters for the sums.
 inline static uint16_t mma_data_half(uint32_t h) { return uint16_t(((h & 1) << 15) | ((13 + ((h >> 1) & 3)) << 10) | ((h >> 3) & 1023)); }
 inline static float mma_data_c(uint32_t h) { return float(int(h % 2001) - 1000) / 64.0f; }
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_DATA
 
 inline static void mma_data_test(const TRaXKernelArgs& args)
 {
@@ -368,6 +374,79 @@ inline static void mma_data_test(const TRaXKernelArgs& args)
 		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
 		float* d = i % 3 ? reinterpret_cast<float*>(base + MMA_DATA_D) : c;
 		args.framebuffer[i] = mma_wait(mma(a, bt, c, d, s.m, s.n, s.k, lda, lda, ldc, ldc));
+	}
+}
+#endif
+
+#if TRAX_KERNEL_TEST_MMA_ORDER
+//Built by `make riscv/mma-order-test` (M2.4c). Checks that an answered mma's D is what any later load from the
+//same TM sees, even when caches hold old copies. Per work item, after inputs are written and a barrier:
+//  the TP first loads W and C, so this TM's L1 holds their old contents;
+//  C += A x B in four in-place chunks of K = 16 (each chunk reads the D the previous one wrote);
+//  W = A1 x B1 + C1, then the TP copies W to out1; W = A2 x B2 + C2, then the TP copies W to out2.
+//scripts/m2/check-mma-order.py checks C against one K = 64 product and out1, out2, W against contract v1.
+//With --mma-write-ack=0 (M2.4b semantics) these reads hit the old copies and the check must fail.
+constexpr uint32_t MMA_ORDER_FIRST = 256, MMA_ORDER_REGION = 8192;
+constexpr uint32_t MMA_ORDER_BT = 2048, MMA_ORDER_C = 4096, MMA_ORDER_W = 5120, MMA_ORDER_C1 = 5376,
+	MMA_ORDER_C2 = 5632, MMA_ORDER_OUT1 = 5888, MMA_ORDER_OUT2 = 6144;
+
+inline static void mma_order_test(const TRaXKernelArgs& args)
+{
+	uint8_t* fb = reinterpret_cast<uint8_t*>(args.framebuffer);
+	uint32_t items = (args.framebuffer_size * 4 - MMA_ORDER_FIRST) / MMA_ORDER_REGION;
+	if(items > 16) items = 16;
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_ORDER_FIRST + i * MMA_ORDER_REGION;
+		uint16_t* a = reinterpret_cast<uint16_t*>(base);
+		uint16_t* bt = reinterpret_cast<uint16_t*>(base + MMA_ORDER_BT);
+		for(uint32_t r = 0; r < 16; ++r)
+			for(uint32_t q = 0; q < 64; ++q)
+			{
+				a[r * 64 + q] = mma_data_half(mma_data_hash((i << 20) | (3u << 17) | (r << 8) | q));
+				bt[r * 64 + q] = mma_data_half(mma_data_hash((i << 20) | (4u << 17) | (r << 8) | q));
+			}
+		float* c = reinterpret_cast<float*>(base + MMA_ORDER_C);
+		for(uint32_t e = 0; e < 256; ++e) c[e] = mma_data_c(mma_data_hash((i << 20) | (5u << 17) | e));
+		float* c1 = reinterpret_cast<float*>(base + MMA_ORDER_C1);
+		float* c2 = reinterpret_cast<float*>(base + MMA_ORDER_C2);
+		uint32_t* w = reinterpret_cast<uint32_t*>(base + MMA_ORDER_W);
+		for(uint32_t e = 0; e < 64; ++e)
+		{
+			c1[e] = mma_data_c(mma_data_hash((i << 20) | (6u << 17) | e));
+			c2[e] = mma_data_c(mma_data_hash((i << 20) | (7u << 17) | e));
+			w[e] = 0x7fc0dead;
+		}
+	}
+	barrier();
+	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
+	{
+		uint8_t* base = fb + MMA_ORDER_FIRST + i * MMA_ORDER_REGION;
+		const uint16_t* a = reinterpret_cast<const uint16_t*>(base);
+		const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + MMA_ORDER_BT);
+		float* c = reinterpret_cast<float*>(base + MMA_ORDER_C);
+		float* w = reinterpret_cast<float*>(base + MMA_ORDER_W);
+		const float* c1 = reinterpret_cast<const float*>(base + MMA_ORDER_C1);
+		const float* c2 = reinterpret_cast<const float*>(base + MMA_ORDER_C2);
+		uint32_t* out1 = reinterpret_cast<uint32_t*>(base + MMA_ORDER_OUT1);
+		uint32_t* out2 = reinterpret_cast<uint32_t*>(base + MMA_ORDER_OUT2);
+		uint32_t* s = args.framebuffer + 4 * i;
+
+		//Bring W and C into this TM's L1 so that old copies exist.
+		uint32_t touch = 0;
+		for(uint32_t e = 0; e < 64; ++e) touch ^= reinterpret_cast<volatile const uint32_t*>(w)[e];
+		for(uint32_t e = 0; e < 256; ++e) touch ^= reinterpret_cast<volatile const uint32_t*>(c)[e];
+		s[3] = touch;
+
+		uint32_t status = 0;
+		for(uint32_t chunk = 0; chunk < 4; ++chunk)
+			status |= mma_wait(mma(a + 16 * chunk, bt + 16 * chunk, c, c, 16, 16, 16, 64, 64, 16, 16));
+		s[0] = status;
+
+		s[1] = mma_wait(mma(a, bt, c1, w, 8, 8, 8, 64, 64, 8, 8));
+		for(uint32_t e = 0; e < 64; ++e) out1[e] = reinterpret_cast<volatile const uint32_t*>(w)[e];
+		s[2] = mma_wait(mma(a + 8 * 64, bt + 8 * 64, c2, w, 8, 8, 8, 64, 64, 8, 8));
+		for(uint32_t e = 0; e < 64; ++e) out2[e] = reinterpret_cast<volatile const uint32_t*>(w)[e];
 	}
 }
 #endif
@@ -434,6 +513,8 @@ int main()
 	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_DATA
 	mma_data_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_MMA_ORDER
+	mma_order_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL
@@ -637,6 +718,8 @@ int main(int argc, char* argv[])
 	auto entry = den_args_test;
 #elif TRAX_KERNEL_TEST_MMA_DATA
 	auto entry = mma_data_test;
+#elif TRAX_KERNEL_TEST_MMA_ORDER
+	auto entry = mma_order_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

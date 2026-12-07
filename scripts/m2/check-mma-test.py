@@ -64,7 +64,8 @@ def main():
     print(f"cycle difference {delta}, at least {need} needed ({delta / need:.3f} x)")
     ok_wait = delta >= need
     if delta > 1.2 * need:
-        print("  note: more than 1.2 x the minimum; worth a look")
+        print("  note: above 1.2 x the minimum. Expected since M2.4b: each TM has one matrix engine, so the mma of all\n"
+              "  work items on the same TM run one after another and the difference scales with the busiest TM's items")
     ok_dump = check_dump(dump)
     ok = ok_a and ok_b and ok_wait and ok_dump
     print("PASS" if ok else "FAIL")

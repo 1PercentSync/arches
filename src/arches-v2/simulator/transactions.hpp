@@ -36,7 +36,10 @@ struct MemoryRequest
 	{
 		uint8_t omit_cache : 4;
 		uint8_t trigger_prefetch : 1;
-		uint8_t : 3;
+		//Matrix-unit store (M2): every cache it passes drops its copy of the sector, and DRAM sends a
+		//zero-size STORE return back once the data is written. Plain TP stores leave it 0.
+		uint8_t write_ack : 1;
+		uint8_t : 2;
 	};
 
 	const static uint MAX_SIZE = CACHE_SECTOR_SIZE;

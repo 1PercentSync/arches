@@ -832,6 +832,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	mma_config.max_k = sim_config.get_int("mma-max-k");
 	if(sim_config.get_int("mma-macs-per-cycle") < 1) throw std::invalid_argument("mma-macs-per-cycle must be at least 1");
 	mma_config.macs_per_cycle = sim_config.get_int("mma-macs-per-cycle");
+	mma_config.write_ack = sim_config.get_int("mma-write-ack") != 0;
 	//The matrix unit reads and writes through the last L1 port. TPs use ports [0, num_tps), the texture unit
 	//num_tps + 1 and the RT core num_tps + i * (num_tps / banks); make sure it collides with none of them.
 	mma_config.cache_port = l1d_config.num_ports - 1;
@@ -1421,8 +1422,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				(unsigned long long)mma_log.statuses[3], (unsigned long long)mma_log.statuses[4], (unsigned long long)mma_log.statuses[5]);
 			printf("MMA traffic: sector loads %llu, stores %llu (%llu bytes), multiply-adds %llu\n",
 				(unsigned long long)mma_log.sector_loads, (unsigned long long)mma_log.sector_stores, (unsigned long long)mma_log.store_bytes, (unsigned long long)mma_log.macs);
-			printf("MMA engine cycles (summed over TMs): fetch %llu, compute %llu, store %llu\n",
-				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles);
+			printf("MMA engine cycles (summed over TMs): fetch %llu, compute %llu, store %llu, ack wait %llu\n",
+				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles, (unsigned long long)mma_log.ack_cycles);
 		}
 	}
 

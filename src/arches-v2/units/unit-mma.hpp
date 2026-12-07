@@ -27,8 +27,10 @@ namespace Arches { namespace Units {
 //            occupies ceil(m*n*k / macs_per_cycle) + latency cycles
 //   store    D row by row in sector-sized pieces, as uncached stores counted in stores_in_flight,
 //            at most one request per cycle
-//   answer   status 0 once the last D store has been accepted by the L1 (M2.4b semantics; M2.4c will
-//            wait until the stores have reached memory)
+//   answer   status 0 once every D store has been acknowledged by DRAM (write_ack, M2.4c). Each such
+//            store dropped the sector from every cache it passed, so after the answer any load from this
+//            TM sees the new D. With write_ack off, the answer follows the last store into the L1 instead
+//            (M2.4b semantics), and caches may keep old copies of D.
 // The engine accepts the next request only when it is idle.
 class UnitMMA : public UnitMemoryBase
 {
@@ -41,6 +43,7 @@ public:
 		uint max_m{64}, max_n{64}, max_k{64}; // largest tile one instruction may describe
 		UnitMemoryBase* cache{nullptr}; // the TM's L1
 		uint cache_port{0};             // the L1 port reserved for this unit
+		bool write_ack{true};           // answer only after DRAM acknowledged every D store
 	};
 
 	struct Log
@@ -48,7 +51,7 @@ public:
 		uint64_t requests{0};
 		uint64_t statuses[7]{};         // indexed by MMADesc::Status
 		uint64_t sector_loads{0}, sector_stores{0}, store_bytes{0}, macs{0};
-		uint64_t fetch_cycles{0}, compute_cycles{0}, store_cycles{0};
+		uint64_t fetch_cycles{0}, compute_cycles{0}, store_cycles{0}, ack_cycles{0};
 
 		void reset() { *this = Log(); }
 		void accumulate(const Log& o)
@@ -56,12 +59,12 @@ public:
 			requests += o.requests;
 			for(uint i = 0; i < 7; ++i) statuses[i] += o.statuses[i];
 			sector_loads += o.sector_loads; sector_stores += o.sector_stores; store_bytes += o.store_bytes; macs += o.macs;
-			fetch_cycles += o.fetch_cycles; compute_cycles += o.compute_cycles; store_cycles += o.store_cycles;
+			fetch_cycles += o.fetch_cycles; compute_cycles += o.compute_cycles; store_cycles += o.store_cycles; ack_cycles += o.ack_cycles;
 		}
 	} log;
 
 private:
-	enum class Phase { Idle, Fetch, Compute, Store };
+	enum class Phase { Idle, Fetch, Compute, Store, Ack };
 
 	struct StorePiece
 	{
@@ -85,7 +88,7 @@ private:
 	size_t _next_load{0}, _loads_back{0};
 	std::unordered_map<paddr_t, std::array<uint8_t, 32>> _bytes;
 	std::vector<StorePiece> _pieces;
-	size_t _next_store{0};
+	size_t _next_store{0}, _acks_back{0};
 
 	static constexpr paddr_t SECTOR = 32;
 
@@ -173,7 +176,7 @@ private:
 				p = stop;
 			}
 		}
-		_next_store = 0;
+		_next_store = _acks_back = 0;
 	}
 
 public:
@@ -187,14 +190,23 @@ public:
 	{
 		_request_network.clock();
 
-		// Operand sectors come back from the L1 on its return port; only the fetch phase has loads out.
-		if(_phase == Phase::Fetch && _config.cache && _config.cache->return_port_read_valid(_config.cache_port))
+		// The L1 return port carries operand sectors during fetch and store acknowledgements afterwards.
+		if(_phase != Phase::Idle && _config.cache && _config.cache->return_port_read_valid(_config.cache_port))
 		{
 			const MemoryReturn ret = _config.cache->read_return(_config.cache_port);
-			auto it = _bytes.find(ret.paddr);
-			_assert(it != _bytes.end() && ret.size == SECTOR);
-			std::memcpy(it->second.data(), ret.data, SECTOR);
-			++_loads_back;
+			if(ret.type == MemoryRequest::Type::STORE)
+			{
+				_assert(_config.write_ack && (_phase == Phase::Store || _phase == Phase::Ack) && _acks_back < _next_store);
+				++_acks_back;
+			}
+			else
+			{
+				_assert(_phase == Phase::Fetch && ret.type == MemoryRequest::Type::LOAD);
+				auto it = _bytes.find(ret.paddr);
+				_assert(it != _bytes.end() && ret.size == SECTOR);
+				std::memcpy(it->second.data(), ret.data, SECTOR);
+				++_loads_back;
+			}
 		}
 
 		if(_phase == Phase::Idle && _request_network.is_read_valid(0))
@@ -258,6 +270,7 @@ public:
 				store.paddr = piece.paddr;
 				store.port = uint16_t(_config.cache_port);
 				store.flags.omit_cache = 0b1111; // like a TP store: past every cache straight to DRAM
+				store.flags.write_ack = _config.write_ack;
 				std::memcpy(store.data, piece.data, piece.size);
 				simulator->stores_in_flight++;   // DRAM decrements it; barriers and the end of the run wait for 0
 				_config.cache->write_request(store);
@@ -267,9 +280,20 @@ public:
 			if(_next_store == _pieces.size())
 			{
 				log.store_cycles += _cycle + 1 - _phase_start;
-				_answer(MMADesc::Status::Ok, _cycle + 1);
-				_phase = Phase::Idle;
+				_phase_start = _cycle + 1;
+				if(_config.write_ack) _phase = Phase::Ack;
+				else
+				{
+					_answer(MMADesc::Status::Ok, _cycle + 1);
+					_phase = Phase::Idle;
+				}
 			}
+		}
+		else if(_phase == Phase::Ack && _acks_back == _pieces.size())
+		{
+			log.ack_cycles += _cycle + 1 - _phase_start;
+			_answer(MMADesc::Status::Ok, _cycle + 1);
+			_phase = Phase::Idle;
 		}
 
 		if(!_answers.empty() && _answers.begin()->first <= _cycle && _return_network.is_write_valid(0))

@@ -111,6 +111,11 @@ void UnitCache::_recive_request()
 			bool cached = !(request.flags.omit_cache & (0x1 << _level));
 			if(!cached)
 			{
+				//A matrix-unit store drops this cache's copy of the sector on its way to DRAM, so a load issued
+				//after its acknowledgement cannot hit an old copy here. Plain stores keep the old behaviour.
+				if(request.type == MemoryRequest::Type::STORE && request.flags.write_ack)
+					invalidate_range(request.paddr, request.size);
+
 				//Forward request
 				request.dst.push(request.port, 8);
 				request.port = slice.mem_higher_port;
