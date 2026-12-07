@@ -121,9 +121,11 @@
   - 新增 `include/nss-v1.hpp`、`include/nss-v1-host.hpp`、`src/trax-kernel/nss.hpp`（无除法按 tap 分块 64-bit `im2col`，`N_TILE=64`，TM 均匀分摊）；
   - 扩展 `TRaXKernelArgs`、`sim-config.hpp`、`src/arches-v2/main.cpp` 与 `src/trax-kernel/main.cpp`，支持 `nss` / `serial-nss` / `parallel-nss` 与 PNG/raw 导出；
   - 补齐 ByTM 分组 barrier（`barrier_group` + 按组 `stores_in_flight`）并合并 Andy 的 `origin/Milestone_2`（`a32bfa5` M2.14）。
-- [ ] **Step 3 · 推理正确性验证**：
+- [x] **Step 3 · 推理正确性验证**：
   - [x] 原生 `trax`（`mma-ref.hpp`）全尺寸 `960×540 -> 1920×1080` 验证通过（722 ms，`PreProcess` MAE 0.00002，`AutoEncoderV1` MAE 0.00020~0.00047，清晰度较双线性提升 ~3×）；
-  - [ ] Arches 模拟器单帧 `nss` 验证（`128×64` 与全尺寸 `960×540`），核对与原生输出一致。
+  - [x] Arches 模拟器单帧 `nss` 验证通过：
+    - `128×64 -> 256×128`：2,860/2,860 MMA ok，与原生输出 100.00% 像素一致；
+    - 全尺寸 `960×540 -> 1920×1080`：45,587/45,587 MMA ok（1.429 GMAC），15,903,085 周期（10.5 ms，模拟 1,015 s @ 15.67 KHz），1080p 出图与原生均值差 `0.005/255`（98.48% 像素完全一致），清晰度 890.6 vs 双线性 296.9（3.0×）。
 - [ ] **Step 4 · 串行 / 并行对照实验**：
-  - [ ] 先在 `128×64 -> 256×128` 验证 `serial-nss` 与 `parallel-nss`（ByTM 50/50，ping-pong）输出一致且分组 barrier 正常；
-  - [ ] 运行全尺寸 `960×540 -> 1920×1080`（PT + NSS）串行 vs 并行两组正式对照实验并整理结果。
+  - [x] `128×64 -> 256×128`（Sponza 2 bounces 2 帧）验证通过：`serial-nss` 2,653,402 周期 vs `parallel-nss`（ByTM 50/50）2,026,415 周期（1.309×），PT 与 NSS 输出 SHA-256 逐字节一致，分组 barrier 与 L1/L2 行为符合预期；
+  - [ ] 运行全尺寸 `960×540 -> 1920×1080`（Sponza 2 bounces 2 帧）串行 vs 并行两组正式对照实验并整理结果（正在本地 + Colab 并行推进）。
