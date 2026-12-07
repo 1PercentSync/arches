@@ -1,5 +1,6 @@
 #include "unit-tp.hpp"
 #include "mma-desc.hpp"
+#include "scratchpad.hpp"
 
 #include <cstdlib>
 
@@ -28,6 +29,8 @@ UnitTP::UnitTP(const Configuration& config) :
 	_num_tps_per_i_cache(config.num_tps_per_i_cache),
 	_mma_descriptor_check(config.mma_descriptor_check),
 	_mma_store_fence(config.mma_store_fence),
+	_scratchpad(config.scratchpad),
+	_scratch_bytes(config.scratch_bytes),
 	_store_group(config.store_group),
 	log()
 {
@@ -97,6 +100,21 @@ void UnitTP::_clear_register_pending(uint thread_id, ISA::RISCV::DstReg dst)
 
 	if(!thread.halted && !thread.barrier_waiting && _check_dependancies(thread_id) == 0)
 		 _thread_exec_arbiter.add(thread_id);
+}
+
+//A load or store at or above Scratchpad::BASE goes to the TM scratchpad (M2.7b). Only plain loads and stores:
+//custom requests carry other meanings in vaddr (an mma carries its A address). The cheap register test first,
+//so ordinary accesses never build a request here; rs1 + imm can reach 2 KiB below the base register.
+bool UnitTP::_is_scratch_access(const ThreadData& thread) const
+{
+	const auto type = thread.instr_info.instr_type;
+	if(type != ISA::RISCV::InstrType::LOAD && type != ISA::RISCV::InstrType::STORE) return false;
+	const uint64_t base = thread.int_regs.registers[thread.instr.rs1].u64;
+	if(base + 2048 < Scratchpad::BASE || base >= (~0x0ull << 20)) return false;
+	ISA::RISCV::ExecutionItem item = {thread.pc, const_cast<ISA::RISCV::IntegerRegisterFile*>(&thread.int_regs),
+		const_cast<ISA::RISCV::FloatingPointRegisterFile*>(&thread.float_regs), _tm_index, _tp_index, 0};
+	const MemoryRequest req = thread.instr_info.generate_request(item, thread.instr);
+	return req.vaddr >= Scratchpad::BASE && req.vaddr < (~0x0ull << 20);
 }
 
 void UnitTP::_process_load_return(const MemoryReturn& ret)
@@ -301,8 +319,8 @@ bool UnitTP::_decode(uint thread_id, ISA::RISCV::InstrType& stalling_instr_type,
 			bool to_unit = thread.instr_info.encoding == ISA::RISCV::Encoding::U || thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8 || thread.int_regs.registers[thread.instr.rs1].u64 < (~0x0ull << 20);
 			if(to_unit)
 			{
-				//check for pipline hazard
-				UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
+				//check for pipline hazard; scratchpad accesses wait for the scratchpad's port, not the L1's
+				UnitMemoryBase* mem = _is_scratch_access(thread) && _scratchpad ? _scratchpad : (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];
 				if(!mem->request_port_write_valid(_tp_index))
 				{
 					phase = DecodePhase::PIPLINE_HAZARD;
@@ -442,7 +460,30 @@ void UnitTP::clock_fall()
 	else if (thread.instr_info.exec_type == ISA::RISCV::ExecType::MEMORY)
 	{
 		MemoryRequest req = thread.instr_info.generate_request(exec_item, thread.instr);
-		if (req.vaddr < (~0x0ull << 20))
+		const bool plain_access = thread.instr_info.instr_type == ISA::RISCV::InstrType::LOAD || thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE;
+		if (plain_access && req.vaddr >= Scratchpad::BASE && req.vaddr < (~0x0ull << 20))
+		{
+			//M2.7b TM scratchpad: never cached, not counted in stores_in_flight. A store is acknowledged by the
+			//scratchpad (write_ack), so the thread's mma, tm_barrier and barriers can wait for it (stores_awaiting_ack).
+			if(!_scratchpad || !Scratchpad::contains(req.vaddr, req.size, _scratch_bytes))
+			{
+				printf("UnitTP %u.%u: scratchpad access 0x%llx size %u outside the %llu-byte window at pc 0x%llx\n", _tm_index, _tp_index,
+					(unsigned long long)req.vaddr, (uint)req.size, (unsigned long long)_scratch_bytes, (unsigned long long)thread.pc);
+				std::abort();
+			}
+			req.dst.push(thread_id, 4);
+			req.port = _tp_index;
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
+			{
+				req.flags.write_ack = 1;
+				thread.stores_awaiting_ack++;
+				log.scratch_stores++;
+			}
+			else log.scratch_loads++;
+			_set_dependancies(thread_id);
+			_scratchpad->write_request(req);
+		}
+		else if (req.vaddr < (~0x0ull << 20))
 		{
 			_assert(req.vaddr < 4ull * 1024ull * 1024ull * 1024ull);
 			req.dst.push(thread_id, 4);

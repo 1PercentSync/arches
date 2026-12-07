@@ -11,6 +11,7 @@
 #include "nss-v1-host.hpp"
 #include "m1-metrics.hpp"
 #include "mma-desc.hpp"
+#include "units/unit-scratchpad.hpp"
 
 #include <bit>
 #include <filesystem>
@@ -938,6 +939,18 @@ static void run_sim_trax(SimulationConfig& sim_config)
 			throw std::runtime_error("The matrix unit's L1 port collides with the RT core");
 #endif
 
+	//M2.7 TM scratchpad (docs/m2-scratchpad.md): one per TM, ports [0, num_tps) for its TPs and num_tps for the matrix unit.
+	Units::UnitScratchpad::Configuration scratch_config;
+	scratch_config.num_ports = num_tps + 1;
+	if(sim_config.get_int("scratch-bytes") < int(Scratchpad::BYTES) || sim_config.get_int("scratch-bytes") % 32)
+		throw std::invalid_argument("scratch-bytes must be a multiple of 32 and at least " + std::to_string(Scratchpad::BYTES));
+	scratch_config.bytes = uint64_t(sim_config.get_int("scratch-bytes"));
+	if(sim_config.get_int("scratch-latency") < 1 || sim_config.get_int("scratch-banks") < 1)
+		throw std::invalid_argument("scratch-latency and scratch-banks must be at least 1");
+	scratch_config.latency = sim_config.get_int("scratch-latency");
+	scratch_config.banks = sim_config.get_int("scratch-banks");
+	std::vector<Units::UnitScratchpad*> scratchpads;
+
 	for(uint tm_index = 0; tm_index < num_tms; ++tm_index)
 	{
 		std::vector<Units::UnitBase*> unit_table((uint)ISA::RISCV::InstrType::NUM_TYPES, nullptr);
@@ -1013,6 +1026,12 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		mem_list.push_back(mmas.back());
 		unit_table[(uint)ISA::RISCV::InstrType::CUSTOM8] = mmas.back();
 
+		//M2.7b: the TM scratchpad. TPs reach it by address (UnitTP), not through the unit table; it is in mem_list so
+		//the TPs collect its returns. It serves nothing until a kernel touches the window, so timing is unchanged otherwise.
+		scratchpads.push_back(_new Units::UnitScratchpad(scratch_config));
+		simulator.register_unit(scratchpads.back());
+		mem_list.push_back(scratchpads.back());
+
 	#if TRAX_USE_RT_CORE
 		if(!run_rr && !run_nss && !run_parallel_test)
 		{
@@ -1044,6 +1063,8 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		tp_config.mma_descriptor_check = sim_config.get_int("mma-descriptor-check") != 0;
 		tp_config.mma_store_fence = sim_config.get_int("mma-store-fence") != 0;
 		tp_config.store_group = tm_store_group;
+		tp_config.scratchpad = scratchpads.back();
+		tp_config.scratch_bytes = scratch_config.bytes;
 		for(uint tp_index = 0; tp_index < num_tps; ++tp_index)
 		{
 			tp_config.tp_index = tp_index;
@@ -1556,6 +1577,22 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		}
 	}
 
+	{
+		Units::UnitScratchpad::Log scratch_log;
+		for(auto* scratchpad : scratchpads) scratch_log.accumulate(scratchpad->log);
+		if(scratch_log.loads + scratch_log.stores > 0)
+		{
+			print_header("Scratchpad");
+			printf("Scratchpad: %llu bytes per TM, latency %u, %u banks\n", (unsigned long long)scratch_config.bytes, scratch_config.latency, scratch_config.banks);
+			printf("Scratchpad requests: loads %llu (%llu bytes), stores %llu (%llu bytes)\n",
+				(unsigned long long)scratch_log.loads, (unsigned long long)scratch_log.bytes_read,
+				(unsigned long long)scratch_log.stores, (unsigned long long)scratch_log.bytes_written);
+			printf("Scratchpad bank conflicts: %llu, busy cycles (summed over TMs): %llu\n",
+				(unsigned long long)scratch_log.bank_conflicts, (unsigned long long)scratch_log.busy_cycles);
+			printf("Scratchpad TP accesses: loads %llu, stores %llu\n", (unsigned long long)tp_log.scratch_loads, (unsigned long long)tp_log.scratch_stores);
+		}
+	}
+
     if(metrics_enabled)
     {
         std::ostringstream json;
@@ -1665,6 +1702,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	for(auto& thread_scheduler : thread_schedulers) delete thread_scheduler;
 	for(auto& rtc : rtcs) delete rtc;
 	for(auto& mma : mmas) delete mma;
+	for(auto& scratchpad : scratchpads) delete scratchpad;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
 	if(!rr_ok) throw std::runtime_error("workload validation failed");

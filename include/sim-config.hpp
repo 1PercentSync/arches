@@ -81,6 +81,9 @@ public:
 		set_param("mma-write-ack", 1); //1: answer an mma after DRAM acknowledged its D stores; 0: after they entered the L1
 		set_param("mma-max-m", 64); set_param("mma-max-n", 64); set_param("mma-max-k", 64);
 		set_param("mma-store-fence", 1); //1: an mma waits for its thread's stores into mma-ordered memory; 0 only for control experiments
+		set_param("scratch-bytes", 65536); //M2.7 TM scratchpad size per TM (>= 65536, docs/m2-scratchpad.md)
+		set_param("scratch-latency", 4);   //cycles from service to return (placeholder)
+		set_param("scratch-banks", 4);     //requests of up to 32 bytes served per cycle (placeholder)
 		set_param("mma-ordered-framebuffer", 0); //test hook: treat the framebuffer as mma-ordered memory (mma-fence-test)
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");

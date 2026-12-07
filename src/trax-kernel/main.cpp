@@ -587,6 +587,43 @@ inline static void mma_fence_test(const TRaXKernelArgs& args)
 }
 #endif
 
+#if TRAX_KERNEL_TEST_SCRATCH
+//Built by `make riscv/scratch-test` (M2.7b). TP loads and stores to the TM scratchpad, each thread in its own
+//256-byte slot (no sharing between threads: tm_barrier comes with M2.7c). Per work item the thread writes its
+//slot with bytes (sb), halves (sh), floats (fsw), words (sw) and doublewords (sd), reads it back as 64 words (lw)
+//and 32 doublewords (ld), and stores a checksum in pixel `item`. Run with --max-threads=4: 64 TPs x 4 threads
+//x 256 bytes fill the 64 KB exactly. scripts/m2/check-scratch.py recomputes every checksum.
+inline static uint32_t scratch_hash(uint32_t x)
+{
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+
+inline static void scratch_test(const TRaXKernelArgs& args)
+{
+	const uint32_t id = thrdid();
+	uint8_t* slot = scratch_base() + ((tp_index(id) * 4u + thread_index(id)) % 256u) * 256u;
+	volatile uint8_t* b = slot;
+	volatile uint16_t* h = reinterpret_cast<volatile uint16_t*>(slot);
+	volatile uint32_t* w = reinterpret_cast<volatile uint32_t*>(slot);
+	volatile float* f = reinterpret_cast<volatile float*>(slot);
+	volatile uint64_t* d = reinterpret_cast<volatile uint64_t*>(slot);
+	for(uint32_t i = fchthrd(); i < args.framebuffer_size; i = fchthrd())
+	{
+		const uint32_t key = i * 1024u;
+		for(uint32_t e = 0; e < 64; ++e) b[e] = uint8_t(scratch_hash(key + e));                      //bytes 0..63
+		for(uint32_t e = 32; e < 64; ++e) h[e] = uint16_t(scratch_hash(key + 128 + e));              //bytes 64..127
+		for(uint32_t e = 32; e < 36; ++e) f[e] = float(i) + float(e);                                //bytes 128..143
+		for(uint32_t e = 36; e < 48; ++e) w[e] = scratch_hash(key + 256 + e);                        //bytes 144..191
+		for(uint32_t e = 24; e < 32; ++e) d[e] = (uint64_t(scratch_hash(key + 384 + e)) << 32) | scratch_hash(key + 512 + e); //192..255
+		uint32_t sum = 0;
+		for(uint32_t e = 0; e < 64; ++e) sum = sum * 31u + w[e];
+		for(uint32_t e = 0; e < 32; ++e) { const uint64_t v = d[e]; sum = sum * 37u + uint32_t(v ^ (v >> 32)); }
+		args.framebuffer[i] = sum;
+	}
+}
+#endif
+
 #if TRAX_KERNEL_PARALLEL || TRAX_KERNEL_PARALLEL_NSS
 template<ParallelIssueRole role>
 inline static void mark_parallel_issue()
@@ -691,6 +728,8 @@ int main()
 	mma_sync_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_FENCE
 	mma_fence_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
+#elif TRAX_KERNEL_TEST_SCRATCH
+	scratch_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif defined(TRAX_ENABLE_RR_E)
 	rr_e_kernel(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_PARALLEL_NSS
@@ -986,6 +1025,8 @@ int main(int argc, char* argv[])
 	auto entry = mma_sync_test;
 #elif TRAX_KERNEL_TEST_MMA_FENCE
 	auto entry = mma_fence_test;
+#elif TRAX_KERNEL_TEST_SCRATCH
+	auto entry = scratch_test;
 #elif TRAX_KERNEL_DENOISER
 	auto entry = denoiser;
 #else

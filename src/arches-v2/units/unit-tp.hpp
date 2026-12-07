@@ -43,6 +43,11 @@ public:
 		//thread's mma waits until all of its acknowledged stores are back. Only a control experiment turns this off.
 		bool mma_store_fence{true};
 		uint8_t store_group{0}; //0 = default/PT, 1 = group 1 (NSS ByTM)
+
+		//M2.7b: this TM's scratchpad (UnitScratchpad) and its size. Loads and stores whose address lies at or above
+		//Scratchpad::BASE go there instead of the L1; null = no scratchpad (such an access then stops the run).
+		UnitMemoryBase* scratchpad{nullptr};
+		uint64_t scratch_bytes{0};
 	};
 
 protected:
@@ -90,6 +95,10 @@ protected:
 	bool _mma_descriptor_check;
 	bool _mma_store_fence;
 	uint8_t _store_group{0};
+	UnitMemoryBase* _scratchpad{nullptr};
+	uint64_t _scratch_bytes{0};
+
+	bool _is_scratch_access(const ThreadData& thread) const;
 
 	MemoryRequest coalescing_buffer;
 
@@ -128,6 +137,7 @@ public:
 		uint64_t mma_descriptor_stalls{0}; //cycles an mma waited for one of its descriptor registers rs1..rs1+5
 		uint64_t mma_store_fence_stalls{0}; //cycles an mma waited for its thread's acknowledged stores
 		uint64_t mma_ordered_stores{0};     //stores into mma_ordered_ranges, each acknowledged by DRAM
+		uint64_t scratch_loads{0}, scratch_stores{0}; //TP accesses to the TM scratchpad (M2.7b)
 
 	public:
 		Log() { reset(); }
@@ -145,6 +155,7 @@ public:
 			mma_descriptor_stalls = 0;
 			mma_store_fence_stalls = 0;
 			mma_ordered_stores = 0;
+			scratch_loads = scratch_stores = 0;
 		}
 
 		void accumulate(const Log& other)
@@ -161,6 +172,8 @@ public:
 			mma_descriptor_stalls += other.mma_descriptor_stalls;
 			mma_store_fence_stalls += other.mma_store_fence_stalls;
 			mma_ordered_stores += other.mma_ordered_stores;
+			scratch_loads += other.scratch_loads;
+			scratch_stores += other.scratch_stores;
 		}
 
 		void profile_instruction(vaddr_t pc)

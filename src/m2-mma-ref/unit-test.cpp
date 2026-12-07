@@ -8,6 +8,7 @@
 // Exit code 0 only when every check passes.
 
 #include "units/unit-mma.hpp"
+#include "units/unit-scratchpad.hpp"
 #include "mma-ref.hpp"
 
 #include <cstdio>
@@ -535,6 +536,87 @@ int main()
 			seen += " ld " + std::to_string(ld) + (this_ok ? " ok" : " BAD");
 		}
 		check(ok, "64x64x64:" + seen + " (1024 loads, 512 stores, 262144 multiply-adds, compute 1029 cycles each)");
+	}
+
+	// 12. TM scratchpad (M2.7b): issue-to-return = latency + 1 (written on clock fall, served on the next rise);
+	// a store returns a zero-size acknowledgement that keeps write_ack; a port is served in order, one request
+	// per cycle; at most `banks` requests per cycle, one per 32-byte bank; the queue holds queue_depth requests.
+	{
+		using Units::UnitScratchpad;
+		struct Got { uint port; uint64_t cycle; MemoryReturn ret; };
+		auto req = [](MemoryRequest::Type type, uint port, uint64_t offset, uint size, uint64_t value) {
+			MemoryRequest r;
+			r.type = type;
+			r.size = uint8_t(size);
+			r.port = uint16_t(port);
+			r.vaddr = Scratchpad::BASE + offset;
+			r.flags.write_ack = type == MemoryRequest::Type::STORE;
+			r.dst.push(port, 4);
+			if(type == MemoryRequest::Type::STORE) std::memcpy(r.data, &value, size);
+			return r;
+		};
+		auto drive = [](UnitScratchpad& sp, std::vector<std::deque<MemoryRequest>> q, uint64_t cycles) {
+			std::vector<Got> got;
+			for(uint64_t cycle = 0; cycle < cycles; ++cycle)
+			{
+				sp.clock_rise();
+				for(uint p = 0; p < q.size(); ++p)
+					while(sp.return_port_read_valid(p)) got.push_back({p, cycle, sp.read_return(p)});
+				for(uint p = 0; p < q.size(); ++p)
+					if(!q[p].empty() && sp.request_port_write_valid(p)) { sp.write_request(q[p].front()); q[p].pop_front(); }
+				sp.clock_fall();
+			}
+			return got;
+		};
+		auto value_of = [](const MemoryReturn& r) { uint64_t v = 0; std::memcpy(&v, r.data, r.size); return v; };
+		UnitScratchpad::Configuration cfg;
+		cfg.num_ports = 4; cfg.latency = 4; cfg.banks = 2; cfg.queue_depth = 4;
+		{
+			UnitScratchpad sp(cfg);
+			std::vector<std::deque<MemoryRequest>> q(4);
+			q[0] = {req(MemoryRequest::Type::STORE, 0, 64, 8, 0x1122334455667788ull), req(MemoryRequest::Type::LOAD, 0, 64, 8, 0),
+				req(MemoryRequest::Type::LOAD, 0, 4096, 4, 0)};
+			const auto got = drive(sp, q, 20);
+			const bool ok = got.size() == 3 && got[0].cycle == 5 && got[0].ret.type == MemoryRequest::Type::STORE && got[0].ret.size == 0 &&
+				got[0].ret.flags.write_ack && got[1].cycle == 6 && value_of(got[1].ret) == 0x1122334455667788ull &&
+				got[2].cycle == 7 && value_of(got[2].ret) == 0 && sp.log.stores == 1 && sp.log.loads == 2 &&
+				std::memcmp(sp.data() + 64, "\x88\x77\x66\x55\x44\x33\x22\x11", 8) == 0;
+			check(ok, "scratchpad: store acknowledged after latency + 1 (size 0, write_ack kept); the same port's load then sees it; untouched bytes read 0");
+		}
+		{
+			UnitScratchpad sp(cfg);
+			std::vector<std::deque<MemoryRequest>> q(4);
+			for(uint p = 0; p < 4; ++p) q[p] = {req(MemoryRequest::Type::LOAD, p, 32 * p, 8, 0)}; // banks 0, 1, 0, 1
+			const auto got = drive(sp, q, 20);
+			uint at5 = 0, at6 = 0;
+			for(const auto& g : got) { at5 += g.cycle == 5; at6 += g.cycle == 6; }
+			check(got.size() == 4 && at5 == 2 && at6 == 2 && sp.log.bank_conflicts == 0,
+				"scratchpad: four ports on two banks are served two per cycle");
+		}
+		{
+			UnitScratchpad sp(cfg);
+			std::vector<std::deque<MemoryRequest>> q(4);
+			q[0] = {req(MemoryRequest::Type::LOAD, 0, 0, 4, 0)};
+			q[1] = {req(MemoryRequest::Type::LOAD, 1, 64, 4, 0)}; // block 2: bank 0 again
+			const auto got = drive(sp, q, 20);
+			check(got.size() == 2 && got[0].cycle == 5 && got[1].cycle == 6 && sp.log.bank_conflicts == 1,
+				"scratchpad: two ports on one bank take two cycles (1 bank conflict)");
+		}
+		{
+			UnitScratchpad sp(cfg);
+			std::vector<std::deque<MemoryRequest>> q(4);
+			q[0] = {req(MemoryRequest::Type::LOAD, 0, 0, 4, 0), req(MemoryRequest::Type::LOAD, 0, 32, 4, 0), req(MemoryRequest::Type::LOAD, 0, 64, 4, 0)};
+			const auto got = drive(sp, q, 20);
+			check(got.size() == 3 && got[0].cycle == 5 && got[1].cycle == 6 && got[2].cycle == 7 && got[0].ret.vaddr == Scratchpad::BASE &&
+				got[2].ret.vaddr == Scratchpad::BASE + 64, "scratchpad: one port is served in order, one request per cycle, even on free banks");
+		}
+		{
+			UnitScratchpad sp(cfg);
+			for(uint i = 0; i < 4; ++i) sp.write_request(req(MemoryRequest::Type::LOAD, 1, 0, 4, 0));
+			const bool full = !sp.request_port_write_valid(1) && sp.request_port_write_valid(0);
+			sp.clock_rise();
+			check(full && sp.request_port_write_valid(1), "scratchpad: a port holds queue_depth requests, and takes one more once one is served");
+		}
 	}
 
 	std::printf("%s\n", failures ? "unit checks FAILED" : "all unit checks passed");
