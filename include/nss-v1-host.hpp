@@ -106,7 +106,7 @@ inline AssetData load_assets(const std::string& dir)
 //   alloc_zero(size_t bytes, size_t align) -> void*
 template <typename UploadFn, typename AllocZeroFn>
 inline void build_args(
-	NssV1::Args& a, const AssetData& data, uint32_t ws_slots, bool double_output,
+	NssV1::Args& a, const AssetData& data, bool double_output,
 	UploadFn upload_bytes, AllocZeroFn alloc_zero)
 {
 	std::memset(&a, 0, sizeof(a));
@@ -181,11 +181,6 @@ inline void build_args(
 	const size_t out_bytes = size_t(a.out_h) * a.out_w * 3u * 2u;
 	a.out_colour[0] = reinterpret_cast<uint16_t*>(alloc_zero(out_bytes, 4096));
 	a.out_colour[1] = double_output ? reinterpret_cast<uint16_t*>(alloc_zero(out_bytes, 4096)) : a.out_colour[0];
-
-	// Zero tile & per-thread private MMA workspace
-	a.zero_tile = reinterpret_cast<float*>(alloc_zero(size_t(NssV1::M_TILE) * NssV1::N_TILE * sizeof(float), 256));
-	a.mma_workspace_slots = ws_slots;
-	a.mma_workspace = reinterpret_cast<uint8_t*>(alloc_zero(size_t(ws_slots) * NssV1::WS_STRIDE, 256));
 }
 
 // Convert linear FP16 RGB [H, W, 3] to sRGB RGBA8 [H, W, 4] (Karis tonemap + sRGB gamma)

@@ -13,12 +13,11 @@ constexpr uint32_t NUM_LAYERS    = 14u;
 constexpr uint32_t KPN_LAYER     = 9u;
 constexpr uint32_t TEMPORAL_LAYER = 13u;
 
-// MMA tile dimensions for Conv2d -> im2col + GEMM on UnitMMA (max 64x64x64):
-// Each work item computes M_TILE spatial output pixels at a time, N_TILE <= 64 output channels,
-// K_TILE <= 64 reduction elements. Per-thread private workspace:
+// MMA tile dimensions for Conv2d -> im2col + GEMM on UnitMMA + 64 KB TM scratchpad:
+// Each concurrent tile uses:
 //   A: M_TILE * K_TILE * 2 = 32 * 64 * 2 = 4096 bytes
 //   D: M_TILE * N_TILE * 4 = 32 * 64 * 4 = 8192 bytes
-// Total = 12288 bytes per hardware thread (128-byte aligned, no cross-thread sector sharing).
+// Total = 12288 bytes/tile; 4 concurrent tiles + 8 KB shared Bt = 56 KB <= 64 KB/TM.
 constexpr uint32_t M_TILE = 32u;
 constexpr uint32_t N_TILE = 64u;
 constexpr uint32_t K_TILE = 64u;
@@ -109,11 +108,6 @@ struct Args
 
 	// Final HR upscaled linear RGB outputs (double buffered for ping-pong)
 	uint16_t* out_colour[2];              // [out_h, out_w, 3] FP16 linear
-
-	// Per-hardware-thread private MMA workspace (in mma_ordered_ranges)
-	uint8_t* mma_workspace;
-	uint32_t mma_workspace_slots;         // total hardware threads
-	float* zero_tile;                     // M_TILE * N_TILE zeros (FP32)
 };
 
 // Exact IEEE-754 FP16 -> FP32 bit conversion (no libm, rv64imaf safe)

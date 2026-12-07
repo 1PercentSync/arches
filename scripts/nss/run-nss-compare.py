@@ -80,11 +80,10 @@ def run_one(mode: str, args, out_dir: Path) -> dict:
     run_dir = out_dir / mode
     run_dir.mkdir(parents=True, exist_ok=True)
     workload = "serial-nss" if mode == "serial" else "parallel-nss"
-    elf_name = (workload + "-scratch") if args.nss_scratch else workload
     cmd = [
         str(arches),
         f"--workload={workload}",
-        f"--kernel-path={kernels / elf_name}",
+        f"--kernel-path={kernels / workload}",
         f"--dataset-dir={args.dataset_dir}",
         f"--scene-name={args.scene}",
         f"--framebuffer-width={args.width}",
@@ -92,7 +91,6 @@ def run_one(mode: str, args, out_dir: Path) -> dict:
         f"--bounces={args.bounces}",
         f"--nss-assets-dir={args.nss_assets_dir}",
         f"--nss-output={run_dir / 'nss-out.png'}",
-        f"--nss-scratch={1 if args.nss_scratch else 0}",
         f"--stack-size={args.stack_size}",
         f"--mma-engines={args.mma_engines}",
         f"--mma-macs-per-cycle={args.mma_macs}",
@@ -139,7 +137,6 @@ def main():
     p.add_argument("--max-threads", type=int, default=4)
     p.add_argument("--log-interval", type=int, default=50000)
     p.add_argument("--nss-assets-dir", required=True)
-    p.add_argument("--nss-scratch", action="store_true")
     p.add_argument("--out-dir", required=True)
     args = p.parse_args()
 

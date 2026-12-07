@@ -242,8 +242,6 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	auto upload_nss_to_dram = [&](bool double_output)
 	{
 		const auto assets = NssV1Host::load_assets(sim_config.get_string("nss-assets-dir"));
-		const bool nss_scratch = sim_config.get_int("nss-scratch") != 0;
-		const uint32_t ws_slots = nss_scratch ? 0u : (num_tms * num_tps * num_threads);
 		auto upload_bytes = [&](const void* src, size_t bytes, size_t align) -> void* {
 			return write_array(drams, xbar, align, reinterpret_cast<const uint8_t*>(src), bytes, heap_address);
 		};
@@ -263,7 +261,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 			heap_address = cur;
 			return ptr;
 		};
-		NssV1Host::build_args(args.nss, assets, ws_slots, double_output, upload_bytes, alloc_zero);
+		NssV1Host::build_args(args.nss, assets, double_output, upload_bytes, alloc_zero);
 		if(heap_address > nss_readback_limit)
 			throw std::invalid_argument("NSS buffers exceed the 512 MiB simulator readback window");
 		printf("NSS v1 Low loaded: %ux%u -> %ux%u (NN %ux%u), heap_end=%.2f MiB\n",
@@ -955,10 +953,6 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	//peak_dram_bandwidth = 32 * core_clock * num_partitions;
 	//peak_l2_bandwidth = 32 * num_tms / 2;
 
-	//M2.6b: memory that TPs write and the matrix unit reads (UnitTP store fence).
-	if(kernel_args.nss.enabled && kernel_args.nss.mma_workspace && kernel_args.nss.mma_workspace_slots > 0u)
-		simulator.mma_ordered_ranges.emplace_back((uint64_t)kernel_args.nss.mma_workspace,
-			(uint64_t)kernel_args.nss.mma_workspace + uint64_t(kernel_args.nss.mma_workspace_slots) * NssV1::WS_STRIDE);
 	if(run_parallel_nss)
 		simulator.track_parallel_issue = true;
 

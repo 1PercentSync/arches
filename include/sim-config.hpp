@@ -107,7 +107,6 @@ public:
 		set_param("nss-assets-dir", std::string());
 		set_param("nss-output", std::string("nss-out.png"));
 		set_param("nss-dump-dir", std::string());
-		set_param("nss-scratch", 0); //1: use M2.7 TM scratchpad cooperative conv kernel
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.

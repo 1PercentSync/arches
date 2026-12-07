@@ -9,7 +9,7 @@ ifneq ($(PICOLIBC_INCLUDE),)
 RISCV_FLAGS += -isystem $(PICOLIBC_INCLUDE)
 endif
 HEADERS := $(wildcard *.hpp) $(wildcard ../../include/*.hpp) $(wildcard ../../include/rtm/*.hpp)
-KERNELS := kernel nss serial-nss parallel-nss nss-scratch serial-nss-scratch parallel-nss-scratch
+KERNELS := kernel nss serial-nss parallel-nss
 DUMPS := kernel.dump
 .PHONY: all riscv riscv-dissasm clean $(addprefix riscv/,$(KERNELS) $(DUMPS))
 all: riscv
@@ -27,12 +27,6 @@ $(RISCV_OUTPUT_DIR)/serial-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL_NSS=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/parallel-nss: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
 	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL_NSS=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/serial-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_SERIAL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
-$(RISCV_OUTPUT_DIR)/parallel-nss-scratch: main.cpp $(HEADERS) | $(RISCV_OUTPUT_DIR)
-	$(RISCV_CXX) $(RISCV_FLAGS) -DTRAX_KERNEL_PARALLEL_NSS=1 -DTRAX_NSS_SCRATCH=1 -I ../../include main.cpp -o "$@"
 $(RISCV_OUTPUT_DIR)/%.dump: $(RISCV_OUTPUT_DIR)/%
 	$(RISCV_OBJDUMP) -d -x "$<" > "$@"
 clean:
