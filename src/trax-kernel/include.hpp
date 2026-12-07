@@ -59,9 +59,6 @@ struct TRaXKernelArgs
 	float* den_tokens;     //den_regions x [height][width][channels]
 	float* den_weights;    //one set per pass
 
-	//Where RRE::Args rr (1400 bytes) was until c26c181. Kept so that every later field keeps its offset: the M1 kernels
-	//then compile to the same code as before, and the M1 regression and Phase 7 cycles stay comparable bit for bit.
-	alignas(8) uint8_t removed_rr_args[1400];
 	uint32_t serial_frames; //Only used by the serial ELF; appended to preserve existing kernel field offsets.
 	uint32_t serial_pt_only; //Skip denoising but keep both barriers per frame.
 	ParallelLayout parallel_layout;
