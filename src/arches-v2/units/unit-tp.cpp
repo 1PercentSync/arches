@@ -102,15 +102,22 @@ void UnitTP::_process_load_return(const MemoryReturn& ret)
 {
 	BitStack58 dst = ret.dst;
 	uint ret_thread_id = dst.pop(4);
-	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	ThreadData& ret_thread = _thread_data[ret_thread_id];
 	//Acknowledgement of a store into mma_ordered_ranges (M2.6b): no data, no register; it may release an mma.
-	if(ret.type == MemoryRequest::Type::STORE)
+	//Its dst holds only the thread (a store has no destination register), so it is handled before the register
+	//is popped. Only write_ack marks it: traceray and sample2d are STORE-type requests too, and return results.
+	if(ret.type == MemoryRequest::Type::STORE && ret.flags.write_ack)
 	{
-		_assert(ret_thread.stores_awaiting_ack > 0);
+		if(ret_thread.stores_awaiting_ack == 0)
+		{
+			printf("UnitTP %u.%u: store acknowledgement for thread %u without an outstanding store (paddr 0x%llx, size %u)\n",
+				_tm_index, _tp_index, ret_thread_id, (unsigned long long)ret.paddr, (uint)ret.size);
+			std::abort();
+		}
 		ret_thread.stores_awaiting_ack--;
 		return;
 	}
+	ISA::RISCV::DstReg dst_reg(dst.pop(9));
 	if(ret.type == MemoryRequest::Type::BARRIER)
 	{
 		_assert(ret_thread.barrier_waiting);
