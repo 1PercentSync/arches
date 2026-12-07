@@ -158,7 +158,7 @@ static std::condition_variable _native_tm_barrier_cv;
 //visible to itself before the call (its mma_wait done) are visible to every thread of the TM after it;
 //barrier() and barrier_group() order the scratchpad the same way. Every thread of the TM must call it the
 //same number of times (as with barrier()), so it does not fit the thread split, where PT threads share the
-//TM. Returns the number of tm_barriers this TM has completed. Natively the TM is the group of native threads
+//TM (use tm_named_barrier() for a team inside the TM). Returns the number of tm_barriers this TM has completed. Natively the TM is the group of native threads
 //with the same tm_index (thrdid() puts 64 native threads in each).
 uint32_t inline tm_barrier()
 {
@@ -186,6 +186,48 @@ uint32_t inline tm_barrier()
 		_native_tm_barrier_cv.wait(lock, [&] { return t.generation != generation; });
 	}
 	return t.generation;
+#endif
+}
+
+//Named TM barrier (M2.7e, after PTX bar.sync id, count): returns once `count` threads of this TM have called it with
+//the same id; the TM's other threads are not involved, so it is the barrier of a team inside a TM (a CTA), for
+//example the denoiser threads of a TM that also runs PT threads. Visibility as tm_barrier(): scratchpad stores and
+//mma results a thread made visible to itself before the call are visible to the rest of the team after it. id is
+//0 .. Scratchpad::NAMED_BARRIERS - 1; ids are independent of each other and of the other barriers. Every arrival of
+//one round must pass the same count, at most the TM's thread count, and exactly `count` threads must arrive.
+//Returns how many times this id has completed in this TM. Natively the TM is the group of native threads with the
+//same tm_index.
+uint32_t inline tm_named_barrier(uint32_t id, uint32_t count)
+{
+#ifdef __riscv
+	uint32_t value = 0;
+	const uint32_t operand = Scratchpad::named_barrier_operand(id, count);
+	asm volatile(".insn i 0x0b, 2, %0, %1, 0\n\t" : "=r" (value) : "r" (operand) : "memory"); //custom-0, funct3 2
+	return value;
+#else
+	struct Named { uint32_t arrived = 0, generation = 0, count = 0; };
+	static std::map<uint64_t, Named> barriers;
+	const uint64_t key = (uint64_t(tm_index(thrdid())) << 8) | (id & 15u);
+	std::unique_lock<std::mutex> lock(_native_barrier_mutex);
+	Named& b = barriers[key];
+	if(b.arrived == 0) b.count = count;
+	else if(b.count != count)
+	{
+		printf("tm_named_barrier %u: count %u, but this round started with %u\n", id, count, b.count);
+		std::abort();
+	}
+	const uint32_t generation = b.generation;
+	if(++b.arrived == count)
+	{
+		b.arrived = 0;
+		++b.generation;
+		_native_tm_barrier_cv.notify_all();
+	}
+	else
+	{
+		_native_tm_barrier_cv.wait(lock, [&] { return b.generation != generation; });
+	}
+	return b.generation;
 #endif
 }
 

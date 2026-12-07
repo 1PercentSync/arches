@@ -5,6 +5,10 @@
 #include "unit-memory-base.hpp"
 #include "unit-atomic-reg-file.hpp"
 #include "util/bit-manipulation.hpp"
+#include "scratchpad.hpp"
+
+#include <array>
+#include <deque>
 
 namespace Arches {
 namespace Units {
@@ -27,6 +31,12 @@ namespace Units {
 //  after the thread's scratchpad and fenced stores are acknowledged (UnitTP), so a released tm_barrier
 //  orders the TM scratchpad between its threads. Its count is this TM's own and is not in log.barriers.
 //
+//  tm_named_barrier (address 16, M2.7e, after PTX bar.sync id, count): Scratchpad::NAMED_BARRIERS independent
+//  barriers per TM. The request carries count << 4 | id; barrier id releases its waiters as soon as `count` of
+//  them have arrived, without waiting for the TM's other threads. They have their own waiter lists, so a team can
+//  go through named barriers while other threads of the TM are parked at barrier(), barrier_group or tm_barrier.
+//  Every arrival of one round must carry the same count, between 1 and the TM's thread count, or the run aborts.
+//
 //  A barrier only completes when all `num_tps * num_threads` threads of every TM arrive, so a
 //  kernel that uses it must keep every thread alive until after its last barrier. The barrier does
 //  not invalidate caches: data written before it is in DRAM afterwards, but a cache line that was
@@ -38,6 +48,7 @@ public:
 	const static paddr_t BARRIER_ADDRESS = 0x4;
 	const static paddr_t GROUP_BARRIER_ADDRESS = 0x8;
 	const static paddr_t TM_BARRIER_ADDRESS = 0xC;
+	const static paddr_t NAMED_BARRIER_ADDRESS = 0x10;
 
 	//Atomic register file layout
 	const static uint REG_WORK = 0;                //next work index
@@ -90,13 +101,25 @@ private:
 	bool _barrier_is_tm{false};      //the current waiters are at a tm_barrier
 	uint32_t _tm_barrier_count{0};   //tm_barriers this TM has completed
 
+	//M2.7e named TM barriers: one waiter list per id, and the returns of released rounds waiting for a free port
+	struct NamedBarrier
+	{
+		uint32_t count{0};      //threads this round waits for (set by its first arrival)
+		uint32_t completed{0};  //rounds this id has completed in this TM
+		cycles_t first_arrival{0};
+		std::vector<MemoryRequest> waiters;
+	};
+	std::array<NamedBarrier, Scratchpad::NAMED_BARRIERS> _named;
+	std::deque<MemoryReturn> _named_returns;
+
 public:
 	struct Log
 	{
 		uint64_t barriers{0};
 		uint64_t barrier_wait_cycles{0}; //cycles from the first local arrival to release, summed over barriers
 		uint64_t tm_barriers{0}, tm_barrier_wait_cycles{0}; //the same for tm_barrier, kept apart
-		void reset() { barriers = 0; barrier_wait_cycles = 0; tm_barriers = 0; tm_barrier_wait_cycles = 0; }
+		uint64_t named_barriers{0}, named_barrier_wait_cycles{0}; //completed rounds of every named barrier id (M2.7e)
+		void reset() { *this = Log(); }
 	}
 	log;
 
@@ -132,7 +155,11 @@ public:
 		else if(_barrier_state != BarrierState::RELEASE && _request_network.is_read_valid(0) && !_current_request_valid)
 		{
 			MemoryRequest request = _request_network.read(0);
-			if(request.type == MemoryRequest::Type::BARRIER)
+			if(request.type == MemoryRequest::Type::BARRIER && request.paddr == NAMED_BARRIER_ADDRESS)
+			{
+				_arrive_named(request);
+			}
+			else if(request.type == MemoryRequest::Type::BARRIER)
 			{
 				_assert(request.paddr == BARRIER_ADDRESS || request.paddr == GROUP_BARRIER_ADDRESS || request.paddr == TM_BARRIER_ADDRESS);
 				const bool is_group = (request.paddr == GROUP_BARRIER_ADDRESS);
@@ -168,6 +195,17 @@ public:
 				_serve_fchthrd();
 		}
 
+		//Released named-barrier rounds: each waiter's return goes out as soon as its port has room.
+		for(auto it = _named_returns.begin(); it != _named_returns.end();)
+		{
+			if(_return_network.is_write_valid(it->port))
+			{
+				_return_network.write(*it, it->port);
+				it = _named_returns.erase(it);
+			}
+			else ++it;
+		}
+
 		_return_network.clock();
 	}
 
@@ -197,6 +235,35 @@ public:
 	}
 
 private:
+	//M2.7e: one arrival at a named TM barrier. The round's last arrival releases all of its waiters at once.
+	void _arrive_named(const MemoryRequest& request)
+	{
+		const uint32_t id = request.data_u32 & 15u, count = request.data_u32 >> 4;
+		if(count == 0 || count > _barrier_expected)
+		{
+			printf("Thread scheduler %u: tm_named_barrier %u with count %u (this TM has %u threads)\n", _tm_index, id, count, _barrier_expected);
+			std::abort();
+		}
+		NamedBarrier& b = _named[id];
+		if(b.waiters.empty())
+		{
+			b.count = count;
+			b.first_arrival = simulator->current_cycle;
+		}
+		else if(b.count != count)
+		{
+			printf("Thread scheduler %u: tm_named_barrier %u with count %u, but this round started with %u\n", _tm_index, id, count, b.count);
+			std::abort();
+		}
+		b.waiters.push_back(request);
+		if(b.waiters.size() < b.count) return;
+		++b.completed;
+		for(const MemoryRequest& w : b.waiters) _named_returns.push_back(MemoryReturn(w, &b.completed));
+		b.waiters.clear();
+		log.named_barriers++;
+		log.named_barrier_wait_cycles += simulator->current_cycle - b.first_arrival;
+	}
+
 	//Issue one request to the register file. Returns false if the port is busy this cycle.
 	bool _send_atomic(MemoryRequest::Type type, uint reg, uint32_t value)
 	{

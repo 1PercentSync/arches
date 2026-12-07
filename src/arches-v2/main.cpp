@@ -155,7 +155,19 @@ const static InstructionInfo isa_custom0_funct3[8] =
 		req.vaddr = MMADesc::to_payload(MMADesc::from_registers(regs), req.data);
 		return req;
 	}),
-	InstructionInfo(0x2, IMPL_NONE),
+	InstructionInfo(0x2, "tm_named_barrier", InstrType::CUSTOM5, Encoding::I, RegFile::INT, MEM_REQ_DECL
+	{
+		//M2.7e named TM barrier (include/scratchpad.hpp): x[rs1] = count << 4 | id travels in the request; the thread
+		//scheduler releases the `count` threads of this TM that arrive at barrier id. Like the other barriers, the TP
+		//issues it only after the thread's scratchpad stores are acknowledged.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::BARRIER;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::NAMED_BARRIER_ADDRESS;
+		req.data_u32 = uint32_t(unit->int_regs->registers[instr.i.rs1].u64);
+		return req;
+	}),
 	InstructionInfo(0x3, IMPL_NONE),
 	InstructionInfo(0x4, IMPL_NONE),
 	InstructionInfo(0x5, "traceray", InstrType::CUSTOM7, Encoding::I, RegFile::FLOAT, MEM_REQ_DECL
@@ -1073,17 +1085,22 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 	{
 		//M2.7c: tm_barriers are counted per TM (TMs use them independently), apart from the barriers above.
-		uint64_t tm_barriers = 0, tm_wait_cycles = 0;
+		uint64_t tm_barriers = 0, tm_wait_cycles = 0, named = 0, named_wait_cycles = 0;
 		for(auto* scheduler : thread_schedulers)
 		{
 			tm_barriers += scheduler->log.tm_barriers;
 			tm_wait_cycles += scheduler->log.tm_barrier_wait_cycles;
+			named += scheduler->log.named_barriers;
+			named_wait_cycles += scheduler->log.named_barrier_wait_cycles;
 		}
-		if(tm_barriers > 0)
+		if(tm_barriers > 0 || named > 0)
 		{
 			print_header("TM Barrier");
 			printf("TM barriers: %llu (summed over TMs), wait cycles %.0f per tm_barrier (first local arrival to release)\n",
-				(unsigned long long)tm_barriers, (double)tm_wait_cycles / tm_barriers);
+				(unsigned long long)tm_barriers, tm_barriers ? (double)tm_wait_cycles / tm_barriers : 0.0);
+			//M2.7e: named TM barriers, every completed round of every id in every TM
+			printf("Named TM barriers: %llu (summed over TMs and ids), wait cycles %.0f per round (first arrival to release)\n",
+				(unsigned long long)named, named ? (double)named_wait_cycles / named : 0.0);
 			printf("Barrier store-acknowledgement wait stall cycles: %llu\n", (unsigned long long)tp_log.barrier_store_wait_stalls);
 		}
 	}
