@@ -501,12 +501,35 @@ inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile
 					const int32_t sy = L.upsample2x ? (iy >> 1) : iy;
 					const uint64_t* s0 = reinterpret_cast<const uint64_t*>(
 						L.in0 + (size_t(sy) * L.in_w + uint32_t(sx)) * L.cin0);
-					for(uint32_t q = 0; q < cin0_q; ++q) *dst64++ = s0[q];
+					// Issue up to 8 64-bit loads in flight to hide L1/L2 latency
+					uint32_t q = 0;
+					for(; q + 8u <= cin0_q; q += 8u)
+					{
+						const uint64_t v0 = s0[q], v1 = s0[q+1], v2 = s0[q+2], v3 = s0[q+3];
+						const uint64_t v4 = s0[q+4], v5 = s0[q+5], v6 = s0[q+6], v7 = s0[q+7];
+						dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+						dst64[4] = v4; dst64[5] = v5; dst64[6] = v6; dst64[7] = v7;
+						dst64 += 8;
+					}
+					for(; q + 4u <= cin0_q; q += 4u)
+					{
+						const uint64_t v0 = s0[q], v1 = s0[q+1], v2 = s0[q+2], v3 = s0[q+3];
+						dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+						dst64 += 4;
+					}
+					for(; q < cin0_q; ++q) *dst64++ = s0[q];
 					if(cin1_q)
 					{
 						const uint64_t* s1 = reinterpret_cast<const uint64_t*>(
 							L.in1 + (size_t(iy) * uint32_t(eff_w) + uint32_t(ix)) * L.cin1);
-						for(uint32_t q = 0; q < cin1_q; ++q) *dst64++ = s1[q];
+						for(uint32_t q1 = 0; q1 < cin1_q; q1 += 8u)
+						{
+							const uint64_t v0 = s1[q1], v1 = s1[q1+1], v2 = s1[q1+2], v3 = s1[q1+3];
+							const uint64_t v4 = s1[q1+4], v5 = s1[q1+5], v6 = s1[q1+6], v7 = s1[q1+7];
+							dst64[0] = v0; dst64[1] = v1; dst64[2] = v2; dst64[3] = v3;
+							dst64[4] = v4; dst64[5] = v5; dst64[6] = v6; dst64[7] = v7;
+							dst64 += 8;
+						}
 					}
 				}
 			}
@@ -518,21 +541,43 @@ inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile
 		mma_wait(status);
 	}
 
-	// Epilogue: add FP32 bias, apply ReLU or Sigmoid, pack to FP16 NHWC output buffer (64-bit stores)
+	// Epilogue: prefetch 8 floats (1 full 32B sector) + bias at a time to hide DRAM latency after write_ack
 	for(uint32_t mi = 0; mi < m_rem; ++mi)
 	{
 		const float* d_row = ws_d + size_t(mi) * n_rem;
 		uint64_t* out64 = reinterpret_cast<uint64_t*>(L.out + size_t(px0 + mi) * n_rem);
-		for(uint32_t ni = 0; ni < n_rem; ni += 4u)
+		uint32_t ni = 0;
+		for(; ni + 8u <= n_rem; ni += 8u)
 		{
-			uint16_t h[4];
-			for(uint32_t j = 0; j < 4u; ++j)
+			const float d0 = d_row[ni+0], d1 = d_row[ni+1], d2 = d_row[ni+2], d3 = d_row[ni+3];
+			const float d4 = d_row[ni+4], d5 = d_row[ni+5], d6 = d_row[ni+6], d7 = d_row[ni+7];
+			const float b0 = L.bias[ni+0], b1 = L.bias[ni+1], b2 = L.bias[ni+2], b3 = L.bias[ni+3];
+			const float b4 = L.bias[ni+4], b5 = L.bias[ni+5], b6 = L.bias[ni+6], b7 = L.bias[ni+7];
+			float v[8] = { d0+b0, d1+b1, d2+b2, d3+b3, d4+b4, d5+b5, d6+b6, d7+b7 };
+			uint16_t h[8];
+			if(L.activation == 0u)
 			{
-				float val = d_row[ni + j] + L.bias[ni + j];
-				if(L.activation == 0u) val = val > 0.0f ? val : 0.0f;
-				else val = fast_sigmoid(val);
-				h[j] = fp32_to_fp16(val);
+				for(int j = 0; j < 8; ++j) h[j] = fp32_to_fp16(v[j] > 0.0f ? v[j] : 0.0f);
 			}
+			else
+			{
+				for(int j = 0; j < 8; ++j) h[j] = fp32_to_fp16(fast_sigmoid(v[j]));
+			}
+			out64[ni >> 2] = uint64_t(h[0]) | (uint64_t(h[1]) << 16) |
+				(uint64_t(h[2]) << 32) | (uint64_t(h[3]) << 48);
+			out64[(ni >> 2) + 1u] = uint64_t(h[4]) | (uint64_t(h[5]) << 16) |
+				(uint64_t(h[6]) << 32) | (uint64_t(h[7]) << 48);
+		}
+		for(; ni < n_rem; ni += 4u)
+		{
+			const float d0 = d_row[ni+0], d1 = d_row[ni+1], d2 = d_row[ni+2], d3 = d_row[ni+3];
+			const float b0 = L.bias[ni+0], b1 = L.bias[ni+1], b2 = L.bias[ni+2], b3 = L.bias[ni+3];
+			float v[4] = { d0+b0, d1+b1, d2+b2, d3+b3 };
+			uint16_t h[4];
+			if(L.activation == 0u)
+				for(int j = 0; j < 4; ++j) h[j] = fp32_to_fp16(v[j] > 0.0f ? v[j] : 0.0f);
+			else
+				for(int j = 0; j < 4; ++j) h[j] = fp32_to_fp16(fast_sigmoid(v[j]));
 			out64[ni >> 2] = uint64_t(h[0]) | (uint64_t(h[1]) << 16) |
 				(uint64_t(h[2]) << 32) | (uint64_t(h[3]) << 48);
 		}
