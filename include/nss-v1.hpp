@@ -14,17 +14,17 @@ constexpr uint32_t KPN_LAYER     = 9u;
 constexpr uint32_t TEMPORAL_LAYER = 13u;
 
 // MMA tile dimensions for Conv2d -> im2col + GEMM on UnitMMA (max 64x64x64):
-// Each work item computes M_TILE spatial output pixels at a time, N_TILE <= 32 output channels,
+// Each work item computes M_TILE spatial output pixels at a time, N_TILE <= 64 output channels,
 // K_TILE <= 64 reduction elements. Per-thread private workspace:
 //   A: M_TILE * K_TILE * 2 = 8 * 64 * 2 = 1024 bytes
-//   D: M_TILE * N_TILE * 4 = 8 * 32 * 4 = 1024 bytes
-// Total = 2048 bytes per hardware thread (128-byte aligned, no cross-thread sector sharing).
+//   D: M_TILE * N_TILE * 4 = 8 * 64 * 4 = 2048 bytes
+// Total = 3072 bytes per hardware thread (128-byte aligned, no cross-thread sector sharing).
 constexpr uint32_t M_TILE = 8u;
-constexpr uint32_t N_TILE = 32u;
+constexpr uint32_t N_TILE = 64u;
 constexpr uint32_t K_TILE = 64u;
 constexpr uint32_t WS_A_BYTES = M_TILE * K_TILE * sizeof(uint16_t);
 constexpr uint32_t WS_D_BYTES = M_TILE * N_TILE * sizeof(float);
-constexpr uint32_t WS_STRIDE  = WS_A_BYTES + WS_D_BYTES; // 2048 bytes
+constexpr uint32_t WS_STRIDE  = WS_A_BYTES + WS_D_BYTES; // 3072 bytes
 
 struct WeightsHeader
 {

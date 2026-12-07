@@ -433,28 +433,14 @@ inline void nss_preprocess_pixel(const Args& a, uint32_t idx)
 	}
 }
 
-// Helper: read one element of the (possibly nearest-2x upsampled & concatenated) input feature map
-inline uint16_t read_layer_in_fp16(const LayerDesc& L, int32_t iy, int32_t ix, uint32_t c)
-{
-	const int32_t eff_w = int32_t(L.upsample2x ? L.in_w * 2u : L.in_w);
-	const int32_t eff_h = int32_t(L.upsample2x ? L.in_h * 2u : L.in_h);
-	if(ix < 0 || ix >= eff_w || iy < 0 || iy >= eff_h) return 0u;
-	if(c < L.cin0)
-	{
-		const int32_t sx = L.upsample2x ? (ix >> 1) : ix;
-		const int32_t sy = L.upsample2x ? (iy >> 1) : iy;
-		return L.in0[(size_t(sy) * L.in_w + uint32_t(sx)) * L.cin0 + c];
-	}
-	// Concat skip branch (always at effective resolution, no upsample)
-	return L.in1[(size_t(iy) * uint32_t(eff_w) + uint32_t(ix)) * L.cin1 + (c - L.cin0)];
-}
-
 // Stage 2: One spatial tile (up to M_TILE=8 pixels) of a 3x3 Conv2d layer using UnitMMA.
-// Uses this hardware thread's private workspace (ws_slot), so only this TM reads/writes it;
-// mma_ordered_ranges + UnitMMA write_ack guarantee single-TM L1+L2 coherence.
+// Division-free tap-chunked im2col with 64-bit bulk copies (all layer cin0/cin1 are multiples of 4 and cin <= 64).
 __attribute__((noinline))
 inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile_idx, uint32_t ws_slot)
 {
+	static constexpr int8_t kTapDy[9] = {-1, -1, -1,  0, 0, 0,  1, 1, 1};
+	static constexpr int8_t kTapDx[9] = {-1,  0,  1, -1, 0, 1, -1, 0, 1};
+
 	const LayerDesc& L = a.layers[layer_idx];
 	const uint32_t total_px = L.out_w * L.out_h;
 	const uint32_t px0 = tile_idx * M_TILE;
@@ -467,103 +453,86 @@ inline void nss_conv_layer_tile(const Args& a, uint32_t layer_idx, uint32_t tile
 
 	const uint32_t cin = L.cin0 + L.cin1;
 	const uint32_t k_total = 9u * cin;
+	const uint32_t taps_per_chunk = K_TILE / cin; // >= 1 since cin <= 64
+	const uint32_t cin0_q = L.cin0 >> 2;
+	const uint32_t cin1_q = L.cin1 >> 2;
+	const uint32_t cin_q  = cin >> 2;
 	const int32_t eff_w = int32_t(L.upsample2x ? L.in_w * 2u : L.in_w);
 	const int32_t eff_h = int32_t(L.upsample2x ? L.in_h * 2u : L.in_h);
+	const int32_t stride_i = int32_t(L.stride);
 
-	for(uint32_t n0 = 0; n0 < L.cout; n0 += N_TILE)
+	// Precompute spatial coordinates of this tile's pixels once (avoid divisions in inner loops)
+	int32_t px_ix[M_TILE], px_iy[M_TILE];
+	uint32_t ox_cur = px0 % L.out_w;
+	uint32_t oy_cur = px0 / L.out_w;
+	for(uint32_t mi = 0; mi < m_rem; ++mi)
 	{
-		const uint32_t n_rem = (L.cout - n0 < N_TILE) ? (L.cout - n0) : N_TILE;
-		const uint16_t* bt_base = L.bt + size_t(n0) * k_total;
+		px_ix[mi] = int32_t(ox_cur) * stride_i;
+		px_iy[mi] = int32_t(oy_cur) * stride_i;
+		if(++ox_cur == L.out_w) { ox_cur = 0; ++oy_cur; }
+	}
 
-		for(uint32_t k0 = 0; k0 < k_total; k0 += K_TILE)
-		{
-			const uint32_t k_rem = (k_total - k0 < K_TILE) ? (k_total - k0) : K_TILE;
+	const uint32_t n_rem = L.cout; // <= N_TILE (64) for every NSS v1 Low layer
+	for(uint32_t tap0 = 0; tap0 < 9u; tap0 += taps_per_chunk)
+	{
+		const uint32_t tap_end = (tap0 + taps_per_chunk < 9u) ? (tap0 + taps_per_chunk) : 9u;
+		const uint32_t k0 = tap0 * cin;
+		const uint32_t k_rem = (tap_end - tap0) * cin;
 
-			// Pack A[m_rem, k_rem] FP16 into private workspace using 64-bit stores (k_rem is always a multiple of 4)
-			for(uint32_t mi = 0; mi < m_rem; ++mi)
-			{
-				const uint32_t p = px0 + mi;
-				const int32_t ox = int32_t(p % L.out_w);
-				const int32_t oy = int32_t(p / L.out_w);
-				const int32_t iy0 = oy * int32_t(L.stride) - 1;
-				const int32_t ix0 = ox * int32_t(L.stride) - 1;
-				uint16_t* a_row = ws_a + size_t(mi) * k_rem;
-
-				for(uint32_t kk = 0; kk < k_rem; kk += 4u)
-				{
-					uint16_t v[4];
-					// Fast path: if all 4 elements fall in the same (ky, kx) tap and same input tensor
-					const uint32_t k_abs = k0 + kk;
-					const uint32_t tap = k_abs / cin;
-					const uint32_t c0 = k_abs - tap * cin;
-					const int32_t ky = int32_t(tap / 3u);
-					const int32_t kx = int32_t(tap - uint32_t(ky) * 3u);
-					const int32_t iy = iy0 + ky;
-					const int32_t ix = ix0 + kx;
-					if(c0 + 4u <= cin)
-					{
-						if(ix < 0 || ix >= eff_w || iy < 0 || iy >= eff_h)
-						{
-							v[0] = v[1] = v[2] = v[3] = 0u;
-						}
-						else if(c0 + 4u <= L.cin0)
-						{
-							const int32_t sx = L.upsample2x ? (ix >> 1) : ix;
-							const int32_t sy = L.upsample2x ? (iy >> 1) : iy;
-							const uint16_t* src = L.in0 + (size_t(sy) * L.in_w + uint32_t(sx)) * L.cin0 + c0;
-							v[0] = src[0]; v[1] = src[1]; v[2] = src[2]; v[3] = src[3];
-						}
-						else if(c0 >= L.cin0)
-						{
-							const uint16_t* src = L.in1 + (size_t(iy) * uint32_t(eff_w) + uint32_t(ix)) * L.cin1 + (c0 - L.cin0);
-							v[0] = src[0]; v[1] = src[1]; v[2] = src[2]; v[3] = src[3];
-						}
-						else
-						{
-							for(uint32_t j = 0; j < 4u; ++j)
-								v[j] = read_layer_in_fp16(L, iy, ix, c0 + j);
-						}
-					}
-					else
-					{
-						for(uint32_t j = 0; j < 4u; ++j)
-						{
-							const uint32_t ka = k_abs + j;
-							const uint32_t tj = ka / cin;
-							const uint32_t cj = ka - tj * cin;
-							const int32_t kyj = int32_t(tj / 3u);
-							const int32_t kxj = int32_t(tj - uint32_t(kyj) * 3u);
-							v[j] = read_layer_in_fp16(L, iy0 + kyj, ix0 + kxj, cj);
-						}
-					}
-					const uint64_t packed = uint64_t(v[0]) | (uint64_t(v[1]) << 16) |
-						(uint64_t(v[2]) << 32) | (uint64_t(v[3]) << 48);
-#ifdef _MSC_VER
-					memcpy(a_row + kk, &packed, 8);
-#else
-					__builtin_memcpy(a_row + kk, &packed, 8);
-#endif
-				}
-			}
-
-			const float* c_ptr = (k0 == 0u) ? a.zero_tile : ws_d;
-			const uint32_t status = mma(ws_a, bt_base + k0, c_ptr, ws_d,
-				m_rem, n_rem, k_rem, k_rem, k_total, n_rem, n_rem);
-			mma_wait(status);
-		}
-
-		// Epilogue: add FP32 bias, apply ReLU or Sigmoid, pack to FP16 NHWC output buffer
+		// Pack A[m_rem, k_rem] FP16 into private workspace using 64-bit stores
 		for(uint32_t mi = 0; mi < m_rem; ++mi)
 		{
-			const float* d_row = ws_d + size_t(mi) * n_rem;
-			uint16_t* out_row = L.out + size_t(px0 + mi) * L.cout + n0;
-			for(uint32_t ni = 0; ni < n_rem; ++ni)
+			uint64_t* dst64 = reinterpret_cast<uint64_t*>(ws_a + size_t(mi) * k_rem);
+			const int32_t bx = px_ix[mi];
+			const int32_t by = px_iy[mi];
+			for(uint32_t tap = tap0; tap < tap_end; ++tap)
 			{
-				float val = d_row[ni] + L.bias[n0 + ni];
+				const int32_t iy = by + kTapDy[tap];
+				const int32_t ix = bx + kTapDx[tap];
+				if(ix < 0 || ix >= eff_w || iy < 0 || iy >= eff_h)
+				{
+					for(uint32_t q = 0; q < cin_q; ++q) *dst64++ = 0ull;
+				}
+				else
+				{
+					const int32_t sx = L.upsample2x ? (ix >> 1) : ix;
+					const int32_t sy = L.upsample2x ? (iy >> 1) : iy;
+					const uint64_t* s0 = reinterpret_cast<const uint64_t*>(
+						L.in0 + (size_t(sy) * L.in_w + uint32_t(sx)) * L.cin0);
+					for(uint32_t q = 0; q < cin0_q; ++q) *dst64++ = s0[q];
+					if(cin1_q)
+					{
+						const uint64_t* s1 = reinterpret_cast<const uint64_t*>(
+							L.in1 + (size_t(iy) * uint32_t(eff_w) + uint32_t(ix)) * L.cin1);
+						for(uint32_t q = 0; q < cin1_q; ++q) *dst64++ = s1[q];
+					}
+				}
+			}
+		}
+
+		const float* c_ptr = (tap0 == 0u) ? a.zero_tile : ws_d;
+		const uint32_t status = mma(ws_a, L.bt + k0, c_ptr, ws_d,
+			m_rem, n_rem, k_rem, k_rem, k_total, n_rem, n_rem);
+		mma_wait(status);
+	}
+
+	// Epilogue: add FP32 bias, apply ReLU or Sigmoid, pack to FP16 NHWC output buffer (64-bit stores)
+	for(uint32_t mi = 0; mi < m_rem; ++mi)
+	{
+		const float* d_row = ws_d + size_t(mi) * n_rem;
+		uint64_t* out64 = reinterpret_cast<uint64_t*>(L.out + size_t(px0 + mi) * n_rem);
+		for(uint32_t ni = 0; ni < n_rem; ni += 4u)
+		{
+			uint16_t h[4];
+			for(uint32_t j = 0; j < 4u; ++j)
+			{
+				float val = d_row[ni + j] + L.bias[ni + j];
 				if(L.activation == 0u) val = val > 0.0f ? val : 0.0f;
 				else val = fast_sigmoid(val);
-				out_row[ni] = fp32_to_fp16(val);
+				h[j] = fp32_to_fp16(val);
 			}
+			out64[ni >> 2] = uint64_t(h[0]) | (uint64_t(h[1]) << 16) |
+				(uint64_t(h[2]) << 32) | (uint64_t(h[3]) << 48);
 		}
 	}
 }
@@ -740,9 +709,19 @@ inline void nss_run_frame_strided(
 		nss_postprocess_pixel(a, out_colour, i);
 }
 
-// Standalone / serial entry using fchthrd() + global barrier()
+// Standalone / serial entry: on RISC-V uses TM-first strided distribution (eliminating fchthrd()
+// atomic contention and spreading small layers evenly across all TMs); natively uses fchthrd().
 inline void nss_run_frame_serial(const TRaXKernelArgs& args, uint32_t out_slot)
 {
+#ifdef __riscv
+	const auto& layout = args.parallel_layout;
+	const uint32_t id = thrdid();
+	const uint32_t tm = tm_index(id);
+	const uint32_t lane = tp_index(id) * layout.threads_per_tp + thread_index(id);
+	const uint32_t first = lane * layout.num_tms + tm;
+	const uint32_t stride = layout.worker_count();
+	nss_run_frame_strided(args, out_slot, first, stride, []() { barrier(); });
+#else
 	const Args& a = args.nss;
 	const uint32_t ws_slot = nss_thread_ws_slot(args);
 
@@ -764,6 +743,7 @@ inline void nss_run_frame_serial(const TRaXKernelArgs& args, uint32_t out_slot)
 	const uint32_t post_count = a.out_w * a.out_h;
 	for(uint32_t i = fchthrd(); i < post_count; i = fchthrd())
 		nss_postprocess_pixel(a, out_colour, i);
+#endif
 }
 
 } // namespace NssV1
