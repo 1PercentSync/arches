@@ -423,13 +423,6 @@ out/
 datasets/
 
 ext/
-# test kernels built by src/trax-kernel/makefile
-src/trax-kernel/riscv/thrdid-test
-src/trax-kernel/riscv/barrier-test
-src/trax-kernel/riscv/den-args-test
-src/trax-kernel/riscv/stack-test
+
 # Local experiment output
 results/
-
-# Generated standalone denoiser ELF
-src/trax-kernel/riscv/denoiser

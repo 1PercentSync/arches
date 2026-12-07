@@ -11,7 +11,7 @@
 #   make release CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=/path/to/vcpkg.cmake"
 #
 # Windows does not use this file: run `cmake --preset windows` once and pick
-# Debug/Release inside Visual Studio.
+# Debug/Release inside Visual Studio (see STARTUP_GUIDE.md).
 
 BUILD_DIR_DEBUG   := ../arches-build/linux-debug
 BUILD_DIR_RELEASE := ../arches-build/linux-release
