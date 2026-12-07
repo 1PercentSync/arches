@@ -26,6 +26,7 @@ UnitTP::UnitTP(const Configuration& config) :
 	_tp_index(config.tp_index),
 	_tm_index(config.tm_index),
 	_num_tps_per_i_cache(config.num_tps_per_i_cache),
+	_mma_descriptor_check(config.mma_descriptor_check),
 	log()
 {
 	for(uint i = 0; i < _thread_data.size(); i++)
@@ -135,7 +136,7 @@ uint8_t UnitTP::_check_dependancies(uint thread_id)
 
 	//mma reads its descriptor from six consecutive integer registers starting at rs1 (include/mma-desc.hpp).
 	//The I-type case below only checks rs1, so wait here until none of the six is pending.
-	if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
+	if(_mma_descriptor_check && instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
 	{
 		for(uint i = instr.rs1; i < instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
 			if(thread.int_regs_pending[i]) return thread.int_regs_pending[i];
@@ -335,6 +336,10 @@ void UnitTP::clock_fall()
 		if(stall_phase == DecodePhase::DATA_HAZARD)
 		{
 			log.log_data_stall(stall_type, thread.pc);
+			//An mma held back by one of its descriptor registers (rs1..rs1+5), as opposed to its rd.
+			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM8)
+				for(uint i = thread.instr.rs1; i < thread.instr.rs1 + MMADesc::REGISTERS && i < 32; ++i)
+					if(i != 0 && thread.int_regs_pending[i]) { log.mma_descriptor_stalls++; break; }
 		}
 		else if(stall_phase == DecodePhase::PIPLINE_HAZARD)
 		{

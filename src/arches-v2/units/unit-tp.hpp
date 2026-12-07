@@ -34,6 +34,10 @@ public:
 		const std::vector<UnitSFU*>* unique_sfus{nullptr};
 		const std::vector<UnitMemoryBase*>* unique_mems{nullptr};
 		UnitMemoryBase* inst_cache{nullptr};
+
+		//Wait until all six mma descriptor registers are ready before issuing an mma (include/mma-desc.hpp).
+		//Only a control experiment turns this off.
+		bool mma_descriptor_check{true};
 	};
 
 protected:
@@ -77,6 +81,7 @@ protected:
 	const std::vector<UnitBase*>& _unit_table;
 	const std::vector<UnitSFU*>& _unique_sfus;
 	const std::vector<UnitMemoryBase*>& _unique_mems;
+	bool _mma_descriptor_check;
 
 	MemoryRequest coalescing_buffer;
 
@@ -112,6 +117,7 @@ public:
 		uint64_t _resource_stall_counters[(size_t)ISA::RISCV::InstrType::NUM_TYPES];
 		uint64_t _data_stall_counters[(size_t)ISA::RISCV::InstrType::NUM_TYPES];
 		std::map<paddr_t, uint64_t> _profile_counters;
+		uint64_t mma_descriptor_stalls{0}; //cycles an mma waited for one of its descriptor registers rs1..rs1+5
 
 	public:
 		Log() { reset(); }
@@ -126,6 +132,7 @@ public:
 			}
 
 			_profile_counters.clear();
+			mma_descriptor_stalls = 0;
 		}
 
 		void accumulate(const Log& other)
@@ -139,6 +146,7 @@ public:
 
 			for(auto& a : other._profile_counters)
 				_profile_counters[a.first] += a.second;
+			mma_descriptor_stalls += other.mma_descriptor_stalls;
 		}
 
 		void profile_instruction(vaddr_t pc)

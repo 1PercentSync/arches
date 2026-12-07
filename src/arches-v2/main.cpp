@@ -944,6 +944,7 @@ static void run_sim_trax(SimulationConfig& sim_config)
 		tp_config.unique_mems = &mem_lists.back();
 		tp_config.unique_sfus = &sfu_lists.back();
 		tp_config.num_threads = num_threads;
+		tp_config.mma_descriptor_check = sim_config.get_int("mma-descriptor-check") != 0;
 		for(uint tp_index = 0; tp_index < num_tps; ++tp_index)
 		{
 			tp_config.tp_index = tp_index;
@@ -1428,6 +1429,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 				(unsigned long long)mma_log.fetch_cycles, (unsigned long long)mma_log.compute_cycles, (unsigned long long)mma_log.store_cycles, (unsigned long long)mma_log.ack_cycles);
 			printf("MMA engines: %u per TM, busy engine-cycles %llu, at most %llu busy in one TM\n", mma_config.engines,
 				(unsigned long long)mma_log.busy_engine_cycles, (unsigned long long)mma_log.max_busy_engines);
+			//TP side: issue slots lost by mma waiting for descriptor registers, and by instructions waiting for an
+			//mma's status register (mma_wait). Both count only cycles in which the TP picked that thread.
+			printf("MMA descriptor-register stall cycles: %llu\n", (unsigned long long)tp_log.mma_descriptor_stalls);
+			printf("MMA status wait stall cycles: %llu\n", (unsigned long long)tp_log._data_stall_counters[(uint)ISA::RISCV::InstrType::CUSTOM8]);
 		}
 	}
 

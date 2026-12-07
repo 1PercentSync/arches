@@ -39,6 +39,7 @@ step mma-test bash "$ROOT/scripts/m2/m2-3c-mma-test.sh" "$OUT/mma-test" "$CFG"
 step mma-data bash "$ROOT/scripts/m2/m2-4b-mma-data.sh" "$OUT/mma-data" "$CFG"
 step mma-order bash "$ROOT/scripts/m2/m2-4c-mma-order.sh" "$OUT/mma-order" "$CFG"
 step mma-engines bash "$ROOT/scripts/m2/m2-4d-mma-engines.sh" "$OUT/mma-engines" "$CFG"
+step mma-dep bash "$ROOT/scripts/m2/m2-5a-mma-dep.sh" "$OUT/mma-dep" "$CFG"
 step m1-regression python3 "$ROOT/scripts/m2/m1-regression.py" --arches-bin "$ARCHES_BIN" --kernel-dir "$RISCV_OUTPUT_DIR" \
 	--config-dir "$OUT/runtime/release/config-files" --dataset-dir "$DS" --baseline-dir "$BASELINE" --out "$OUT/m1-regression"
 

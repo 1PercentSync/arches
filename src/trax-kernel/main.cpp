@@ -307,8 +307,8 @@ inline static void mma_test(const TRaXKernelArgs& args)
 }
 #endif
 
-#if TRAX_KERNEL_TEST_MMA_DATA
-//Built by `make riscv/mma-data-test` (M2.4b). Each work item fills its own A, Bt and C from a fixed integer
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
+//Built by `make riscv/mma-data-test` (M2.4b) and `make riscv/mma-dep-test` (M2.5a, see the second loop). Each work item fills its own A, Bt and C from a fixed integer
 //hash and puts a sentinel in the padding of C and D. After a barrier, so every input store has reached memory,
 //it multiplies them on the matrix unit and stores the status in pixel `item`. Every third item works in place
 //(D == C). Inputs are only ever stored by TPs, so no cache holds an old copy when the unit loads them (the
@@ -320,10 +320,11 @@ constexpr MmaDataShape MMA_DATA_SHAPES[8] = {{1, 1, 1, 0}, {2, 3, 5, 1}, {4, 4, 
 constexpr uint32_t MMA_DATA_FIRST = 256, MMA_DATA_REGION = 8192;         //bytes; statuses live in pixels [0, 64)
 constexpr uint32_t MMA_DATA_BT = 2560, MMA_DATA_C = 5120, MMA_DATA_D = 6656; //offsets inside an item's region
 constexpr uint32_t MMA_DATA_SENTINEL = 0x7fc0dead;
+constexpr uint32_t MMA_DATA_DESC = 8128;  //6 x 64-bit descriptor registers per item (unused bytes of every shape)
 
 #endif
 
-#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_ORDER || TRAX_KERNEL_TEST_MMA_DEP
 inline static uint32_t mma_data_hash(uint32_t x)
 {
 	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -335,7 +336,7 @@ inline static uint16_t mma_data_half(uint32_t h) { return uint16_t(((h & 1) << 1
 inline static float mma_data_c(uint32_t h) { return float(int(h % 2001) - 1000) / 64.0f; }
 #endif
 
-#if TRAX_KERNEL_TEST_MMA_DATA
+#if TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
 
 inline static void mma_data_test(const TRaXKernelArgs& args)
 {
@@ -362,6 +363,13 @@ inline static void mma_data_test(const TRaXKernelArgs& args)
 				else reinterpret_cast<uint32_t*>(c)[r * ldc + q] = MMA_DATA_SENTINEL;
 				if(i % 3) d[r * ldc + q] = MMA_DATA_SENTINEL;
 			}
+#if TRAX_KERNEL_TEST_MMA_DEP
+		//The descriptor registers of this item's mma, for the dependency test to load straight from memory.
+		//They hold addresses, which differ between the simulator and a native run.
+		const MMADesc::Fields f{uint64_t(uintptr_t(a)), uint64_t(uintptr_t(bt)), uint64_t(uintptr_t(c)),
+			uint64_t(uintptr_t(i % 3 ? reinterpret_cast<float*>(d) : c)), lda, lda, ldc, ldc, s.m, s.n, s.k};
+		MMADesc::to_registers(f, reinterpret_cast<uint64_t*>(base + MMA_DATA_DESC));
+#endif
 	}
 	barrier();
 	for(uint32_t i = fchthrd(); i < items; i = fchthrd())
@@ -373,7 +381,22 @@ inline static void mma_data_test(const TRaXKernelArgs& args)
 		const uint16_t* bt = reinterpret_cast<const uint16_t*>(base + MMA_DATA_BT);
 		float* c = reinterpret_cast<float*>(base + MMA_DATA_C);
 		float* d = i % 3 ? reinterpret_cast<float*>(base + MMA_DATA_D) : c;
+#if TRAX_KERNEL_TEST_MMA_DEP && defined(__riscv)
+		//M2.5a: clear a1..a5, load all six descriptor registers from global memory and issue mma at once, so
+		//a1..a5 are still waiting for their loads. Only the TP's six-register check holds the mma back; without
+		//it the unit sees zeros and answers bad shape. (Loads from the thread stack would not do: they complete
+		//at issue.)
+		(void)a; (void)bt; (void)d;
+		const uint64_t* desc = reinterpret_cast<const uint64_t*>(base + MMA_DATA_DESC);
+		uint32_t status;
+		asm volatile("li a1, 0\n\tli a2, 0\n\tli a3, 0\n\tli a4, 0\n\tli a5, 0\n\t"
+			"ld a0, 0(%1)\n\tld a1, 8(%1)\n\tld a2, 16(%1)\n\tld a3, 24(%1)\n\tld a4, 32(%1)\n\tld a5, 40(%1)\n\t"
+			".insn i 0x0b, 1, %0, a0, 0\n\t"
+			: "=r" (status) : "r" (desc) : "a0", "a1", "a2", "a3", "a4", "a5", "memory");
+		args.framebuffer[i] = mma_wait(status);
+#else
 		args.framebuffer[i] = mma_wait(mma(a, bt, c, d, s.m, s.n, s.k, lda, lda, ldc, ldc));
+#endif
 	}
 }
 #endif
@@ -511,7 +534,7 @@ int main()
 	stack_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA
 	mma_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
-#elif TRAX_KERNEL_TEST_MMA_DATA
+#elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
 	mma_data_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
 #elif TRAX_KERNEL_TEST_MMA_ORDER
 	mma_order_test(*(const TRaXKernelArgs*)TRAX_KERNEL_ARGS_ADDRESS);
@@ -716,7 +739,7 @@ int main(int argc, char* argv[])
 	auto entry = barrier_test;
 #elif TRAX_KERNEL_TEST_DEN_ARGS
 	auto entry = den_args_test;
-#elif TRAX_KERNEL_TEST_MMA_DATA
+#elif TRAX_KERNEL_TEST_MMA_DATA || TRAX_KERNEL_TEST_MMA_DEP
 	auto entry = mma_data_test;
 #elif TRAX_KERNEL_TEST_MMA_ORDER
 	auto entry = mma_order_test;

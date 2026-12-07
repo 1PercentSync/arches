@@ -6,7 +6,8 @@
 For every work item: the status is 0; A, Bt and the C/D padding hold what the kernel wrote; every D element
 equals contract v1 (FP16 inputs, FP32 accumulator starting at C, k ascending, round to nearest even after
 every add) computed here in Python, bit for bit. With --log, the MMA unit's counters in run.log must match.
-With two images (simulator and native run), they must also be identical.
+With two images (simulator and native run), they must also be identical, apart from the descriptor
+registers that mma-dep-test stores (they hold addresses).
 """
 import math
 import re
@@ -16,6 +17,7 @@ from PIL import Image
 
 SHAPES = [(1, 1, 1, 0), (2, 3, 5, 1), (4, 4, 4, 0), (8, 8, 8, 3), (5, 7, 13, 2), (16, 16, 16, 0), (3, 16, 33, 1), (16, 2, 64, 4)]
 FIRST, REGION, OFF_BT, OFF_C, OFF_D = 256, 8192, 2560, 5120, 6656
+OFF_DESC, DESC_BYTES = 8128, 48   # mma-dep-test keeps each item's descriptor registers here: addresses, run dependent
 SENTINEL = 0x7fc0dead
 M32 = 0xFFFFFFFF
 
@@ -109,8 +111,12 @@ def main():
             print("  " + p)
         ok = ok and not problems
     if len(images) == 2:
-        same = images[0] == images[1]
-        print(f"simulator and native memory identical: {same}")
+        a, b = bytearray(images[0]), bytearray(images[1])
+        for i in range(min(64, (len(a) - FIRST) // REGION)):          # descriptors hold addresses: skip them
+            at = FIRST + i * REGION + OFF_DESC
+            a[at:at + DESC_BYTES] = b[at:at + DESC_BYTES] = bytes(DESC_BYTES)
+        same = a == b
+        print(f"simulator and native memory identical (descriptor bytes excluded): {same}")
         ok = ok and same
     if log:
         text = open(log, encoding="utf-8", errors="replace").read()

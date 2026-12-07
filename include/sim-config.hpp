@@ -77,6 +77,7 @@ public:
 		set_param("mma-latency", 16);
 		set_param("mma-engines", 1); //matrix engines per TM, each working on one mma at a time
 		set_param("mma-macs-per-cycle", 64);
+		set_param("mma-descriptor-check", 1); //1: an mma waits for all six descriptor registers; 0 only for control experiments
 		set_param("mma-write-ack", 1); //1: answer an mma after DRAM acknowledged its D stores; 0: after they entered the L1
 		set_param("mma-max-m", 64); set_param("mma-max-n", 64); set_param("mma-max-k", 64);
 		set_param("dataset-dir", default_dataset_dir());
