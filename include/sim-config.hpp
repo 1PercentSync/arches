@@ -119,6 +119,10 @@ public:
 		set_param("parallel-split", "tm");
 		set_param("pt-share", 50);
 		set_param("parallel-frames", 3);
+		//Arm NSS v1 Low
+		set_param("nss-assets-dir", std::string());
+		set_param("nss-output", std::string("nss-out.png"));
+		set_param("nss-dump-dir", std::string());
 	}
 
 	// Parse --key=value args, resolve arch-id/scene-id, build the camera, and print.
@@ -147,9 +151,16 @@ public:
             exit(1);
         }
 		const auto workload = get_string("workload");
-		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test" && workload != "parallel-work-test" && workload != "parallel")
+		const bool is_nss = (workload == "nss" || workload == "serial-nss" || workload == "parallel-nss");
+		if(workload != "pt" && workload != "rr-e-core" && workload != "parallel-role-test" &&
+		   workload != "parallel-work-test" && workload != "parallel" && !is_nss)
 		{
-			printf("Error: workload must be pt, rr-e-core, parallel-role-test, parallel-work-test, or parallel\n");
+			printf("Error: workload must be pt, rr-e-core, parallel-role-test, parallel-work-test, parallel, nss, serial-nss, or parallel-nss\n");
+			exit(1);
+		}
+		if(is_nss && get_string("nss-assets-dir").empty())
+		{
+			printf("Error: --nss-assets-dir is required for NSS workloads\n");
 			exit(1);
 		}
 
@@ -208,13 +219,18 @@ public:
 			printf("Error: serial-pt-only and serial-stats require the serial ELF under --workload=pt\n");
 			exit(1);
 		}
-		if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel")
+		if(workload == "parallel-role-test" || workload == "parallel-work-test" || workload == "parallel" || workload == "parallel-nss")
 		{
 			const auto split = get_string("parallel-split");
 			const int pt_share = get_int("pt-share");
 			if((split != "tm" && split != "thread") || pt_share < 1 || pt_share > 99)
 			{
 				printf("Error: parallel-split must be tm or thread, and pt-share must be 1 through 99\n");
+				exit(1);
+			}
+			if(workload == "parallel-nss" && split != "tm")
+			{
+				printf("Error: parallel-nss uses ByTM spatial partitioning (--parallel-split=tm)\n");
 				exit(1);
 			}
 		}

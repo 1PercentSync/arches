@@ -3,6 +3,7 @@
 #include "rr-e-model.hpp"
 #include "parallel-layout.hpp"
 #include "fp16.hpp"
+#include "nss-v1.hpp"
 
 #define TRAX_USE_RT_CORE 1
 #define TRAX_USE_HARDWARE_INTERSECTORS 0
@@ -73,6 +74,9 @@ struct TRaXKernelArgs
 	uint16_t* den_weights_h;       //FP16 copy of den_weights, same indexing: the projections are the Bt operands
 	float* den_zero;               //64 x 32 zeros, the C operand of the first K chunk
 	uint8_t* den_workspace;        //per window: A = the normalised keys [96][C] FP16, then qk and v [96][32] FP32
+
+	//Arm NSS v1 Low (appended so all M1/M2 field offsets stay intact)
+	NssV1::Args nss;
 };
 
 inline uint32_t m1_frame_slot(uint32_t frame, uint32_t buffers)
