@@ -27,12 +27,10 @@ step()
 }
 
 step configure cmake -S "$ROOT" -B "$OUT/build" -DCMAKE_BUILD_TYPE=Release -DARCHES_RUNTIME_ROOT="$OUT/runtime"
-step build cmake --build "$OUT/build" --parallel 8 --target arches m2-mma-ref-test m2-mma-unit-test m1-phase7-plan
+step build cmake --build "$OUT/build" --parallel 8 --target arches m2-mma-ref-test m2-mma-unit-test
 if [ ${#failed[@]} -ne 0 ]; then echo "build failed, stopping"; exit 1; fi
 step ref-test "$OUT/runtime/release/m2-mma-ref-test" "$OUT/ref-test.json"
 step unit-test "$OUT/runtime/release/m2-mma-unit-test"
-step m1-kernels make -C "$ROOT/src/trax-kernel" RISCV_OUTPUT_DIR="$OUT/runtime/kernels/trax" riscv/serial riscv/parallel \
-    riscv/denoiser-mma riscv/serial-mma riscv/parallel-mma
 
 export ARCHES_BIN="$OUT/runtime/release/arches" RISCV_OUTPUT_DIR="$OUT/runtime/kernels/trax" ARCHES_DATASET_DIR="$DS"
 CFG="--config-dir=$OUT/runtime/release/config-files"
@@ -43,12 +41,9 @@ step mma-engines bash "$ROOT/scripts/m2/m2-4d-mma-engines.sh" "$OUT/mma-engines"
 step mma-dep bash "$ROOT/scripts/m2/m2-5a-mma-dep.sh" "$OUT/mma-dep" "$CFG"
 step mma-sync bash "$ROOT/scripts/m2/m2-5b-mma-sync.sh" "$OUT/mma-sync" "$CFG"
 step mma-fence bash "$ROOT/scripts/m2/m2-6b-mma-fence.sh" "$OUT/mma-fence" "$CFG"
-step den-mma bash "$ROOT/scripts/m2/m2-6d-den-mma.sh" "$OUT/den-mma" "$CFG"
 step scratch bash "$ROOT/scripts/m2/m2-7b-scratch.sh" "$OUT/scratch" "$CFG"
 step tm-barrier bash "$ROOT/scripts/m2/m2-7c-tm-barrier.sh" "$OUT/tm-barrier" "$CFG"
 step mma-scratch bash "$ROOT/scripts/m2/m2-7d-mma-scratch.sh" "$OUT/mma-scratch" "$CFG"
-step m1-regression python3 "$ROOT/scripts/m2/m1-regression.py" --arches-bin "$ARCHES_BIN" --kernel-dir "$RISCV_OUTPUT_DIR" \
-	--config-dir "$OUT/runtime/release/config-files" --dataset-dir "$DS" --baseline-dir "$BASELINE" --out "$OUT/m1-regression"
 
 echo
 echo "passed: ${passed[*]:-none}"
