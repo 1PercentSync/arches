@@ -47,6 +47,7 @@ public:
 		UnitMemoryBase* cache{nullptr}; // the TM's L1
 		uint cache_port{0};             // the L1 port reserved for this unit
 		bool write_ack{true};           // answer only after DRAM acknowledged every D store
+		uint8_t store_group{0};         // 0 = default/PT, 1 = group 1 (NSS ByTM)
 	};
 
 	struct Log
@@ -260,8 +261,10 @@ private:
 			r.paddr = piece.paddr;
 			r.flags.omit_cache = 0b1111; // like a TP store: past every cache straight to DRAM
 			r.flags.write_ack = _config.write_ack;
+			r.flags.store_group = _config.store_group;
 			std::memcpy(r.data, piece.data, piece.size);
 			simulator->stores_in_flight++; // DRAM decrements it; barriers and the end of the run wait for 0
+			simulator->group_stores_in_flight[_config.store_group]++;
 			++log.sector_stores;
 			log.store_bytes += piece.size;
 		}

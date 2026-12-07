@@ -28,6 +28,7 @@ public:
 	//Stores are fire-and-forget: the issuing TP may halt while the store is still queued in a cache or the crossbar,
 	//none of which count as executing. Track them separately so the simulation does not end before they reach DRAM.
 	std::atomic_uint stores_in_flight{0};
+	std::atomic_uint group_stores_in_flight[2]{{0}, {0}};
 	cycles_t current_cycle{0};
 	struct ParallelIssueCycles
 	{

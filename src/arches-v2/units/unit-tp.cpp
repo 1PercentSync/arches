@@ -28,6 +28,7 @@ UnitTP::UnitTP(const Configuration& config) :
 	_num_tps_per_i_cache(config.num_tps_per_i_cache),
 	_mma_descriptor_check(config.mma_descriptor_check),
 	_mma_store_fence(config.mma_store_fence),
+	_store_group(config.store_group),
 	log()
 {
 	for(uint i = 0; i < _thread_data.size(); i++)
@@ -442,7 +443,9 @@ void UnitTP::clock_fall()
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
 			{
 				req.flags.omit_cache = 0b1111;
+				req.flags.store_group = _store_group;
 				simulator->stores_in_flight++;
+				simulator->group_stores_in_flight[_store_group]++;
                 if(simulator->global_store_observer)
                     simulator->global_store_observer(req.vaddr, req.size);
 				if(_mma_store_fence && !simulator->mma_ordered_ranges.empty() && Simulator::contains(simulator->mma_ordered_ranges, req.vaddr))

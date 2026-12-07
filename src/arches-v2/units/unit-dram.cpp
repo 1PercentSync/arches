@@ -131,6 +131,7 @@ bool UnitDRAMRamulator::_store(const MemoryRequest& request, uint channel_index)
 	{
 		std::memcpy(&_data_u8[request.paddr], request.data, request.size);
 		simulator->stores_in_flight--;
+		simulator->group_stores_in_flight[request.flags.store_group]--;
 		log.stores++;
 		log.bytes_written += request.size;
 

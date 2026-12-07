@@ -103,6 +103,19 @@ uint32_t inline barrier()
 #endif
 }
 
+//Group barrier (ByTM): synchronizes only the TMs belonging to this thread's TM group and waits for
+//this group's in-flight stores to reach DRAM. Does not reset fchthrd() or stall the other TM group.
+uint32_t inline barrier_group()
+{
+#ifdef __riscv
+	uint32_t value = 0;
+	asm volatile(".insn u 0x0b, %0, 40\n\t" : "=r" (value) : : "memory"); //custom-0, funct3 0, sub-table slot 5
+	return value;
+#else
+	return barrier();
+#endif
+}
+
 //Matrix multiply-accumulate D = A x B + C on the TM's matrix unit (M2). Formats: include/mma-desc.hpp;
 //numeric contract: include/mma-ref.hpp. A and Bt hold FP16 bit patterns, C and D are FP32, all in global
 //memory (not on the thread stack). Asynchronous: the call returns once the instruction has issued and the

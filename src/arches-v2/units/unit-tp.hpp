@@ -42,6 +42,7 @@ public:
 		//Store fence for mma (M2.6b): a TP store into Simulator::mma_ordered_ranges carries write_ack, and a
 		//thread's mma waits until all of its acknowledged stores are back. Only a control experiment turns this off.
 		bool mma_store_fence{true};
+		uint8_t store_group{0}; //0 = default/PT, 1 = group 1 (NSS ByTM)
 	};
 
 protected:
@@ -88,6 +89,7 @@ protected:
 	const std::vector<UnitMemoryBase*>& _unique_mems;
 	bool _mma_descriptor_check;
 	bool _mma_store_fence;
+	uint8_t _store_group{0};
 
 	MemoryRequest coalescing_buffer;
 

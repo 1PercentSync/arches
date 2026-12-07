@@ -114,6 +114,16 @@ const static InstructionInfo isa_custom0_000_imm[8] =
 		req.vaddr = Units::UnitThreadScheduler::BARRIER_ADDRESS;
 		return req;
 	}),
+	InstructionInfo(0x5, "barrier_group", InstrType::CUSTOM5, Encoding::U, RegFile::INT, MEM_REQ_DECL
+	{
+		//ByTM group barrier: synchronizes only this TM's group and drains this group's in-flight stores.
+		MemoryRequest req;
+		req.type = MemoryRequest::Type::BARRIER;
+		req.size = sizeof(uint32_t);
+		req.dst.push(DstReg(instr.rd, RegType::UINT32).u9, 9);
+		req.vaddr = Units::UnitThreadScheduler::GROUP_BARRIER_ADDRESS;
+		return req;
+	}),
 };
 
 const static InstructionInfo isa_custom0_funct3[8] =
