@@ -126,6 +126,12 @@
   - [x] Arches 模拟器单帧 `nss` 验证通过：
     - `128×64 -> 256×128`：2,860/2,860 MMA ok，与原生输出 100.00% 像素一致；
     - 全尺寸 `960×540 -> 1920×1080`：45,587/45,587 MMA ok（1.429 GMAC），15,903,085 周期（10.5 ms，模拟 1,015 s @ 15.67 KHz），1080p 出图与原生均值差 `0.005/255`（98.48% 像素完全一致），清晰度 890.6 vs 双线性 296.9（3.0×）。
-- [ ] **Step 4 · 串行 / 并行对照实验**：
+- [x] **Step 4 · 串行 / 并行对照实验（mem-to-mem 基线）**：
   - [x] `128×64 -> 256×128`（Sponza 2 bounces 2 帧）验证通过：`serial-nss` 2,653,402 周期 vs `parallel-nss`（ByTM 50/50）2,026,415 周期（1.309×），PT 与 NSS 输出 SHA-256 逐字节一致，分组 barrier 与 L1/L2 行为符合预期；
-  - [ ] 运行全尺寸 `960×540 -> 1920×1080`（Sponza 2 bounces 2 帧）串行 vs 并行两组正式对照实验并整理结果（正在本地 + Colab 并行推进）。
+  - [x] 全尺寸 `960×540 -> 1920×1080`（Sponza 2 bounces 2 帧）mem-to-mem 基线对照完成：
+    - **串行 (`serial-nss`)**：`36,974,857` 周期（24.4 ms，12.2 ms/帧，实跑 43.4 min），91,174/91,174 MMA ok（2.858 GMAC），L1 命中率 **80.54%**，L2 命中率 **69.59%**，DRAM Loads `41.95M`（55.0 GB/s），DRAM Stores `65,849,280`；
+    - **并行 (`parallel-nss`, ByTM 50/50)**：`29,946,117` 周期（19.8 ms，实跑 37.1 min，加速 **1.235×**），91,174/91,174 MMA ok，L1 命中率 **80.10%**，L2 命中率 **68.36%**（-1.23 pp，共享 L2 争用导致 DRAM Loads 增至 `43.75M` / +4.3%，DRAM Read 升至 70.8 GB/s），DRAM Stores `65,849,280`（完全一致），PT/NSS 发射重叠 `5,397,588` 周期（占 PT 发射周期 65.8%）；
+    - **输出一致性**：串/并行 540p PT PNG 与 1080p NSS PNG 的 SHA-256 **100% 逐字节一致**。
+- [ ] **Step 5 · M2.7 64 KB TM Scratchpad 主线迁移与重跑**：
+  - [x] 按 Andy M2.15（`d44feab`）接口完成 TM 协作版 64 KB scratchpad 卷积内核（`nss_conv_layer_scratch`，56 KB/TM，4 tile 共享 `Bt`，`c = nullptr`），原生 `trax --nss-scratch=1` 全尺寸 1080p 与原版 `max_abs = 0`（100% 像素一致），3 个 RISC-V `*-scratch` ELF 编译通过；
+  - [ ] 等 Andy 完成 M2.7c–d（`tm_barrier()` + `UnitMMA` scratchpad/null C 路径，M2.16 `UnitScratchpad` 已合入）后，在本机运行全尺寸 `960×540 -> 1920×1080` scratchpad 串/并行主线对照并与 mem-to-mem 基线对比。
